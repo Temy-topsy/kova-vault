@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -52,6 +53,7 @@ const STEPPER_STAGES = [
 ] as const;
 
 export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
+  const router = useRouter();
   const {
     address,
     usdcBalance,
@@ -79,9 +81,12 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
   >(null);
   const [lastTxHash, setLastTxHash] = useState<string | null>(null);
 
-  const loadInvoiceData = useCallback(async () => {
-    setIsLoading(true);
-    setDecryptWarning(null);
+  const loadInvoiceData = useCallback(
+    async (options: { silent?: boolean } = {}) => {
+      if (!options.silent) {
+        setIsLoading(true);
+      }
+      setDecryptWarning(null);
 
     try {
       // 1. Fetch encrypted ciphertext blob from /api/invoices/[id].
@@ -277,7 +282,31 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
         txHash,
       });
 
-      await Promise.all([loadInvoiceData(), refreshBalance()]);
+      const targetStatus =
+        action === "fund"
+          ? InvoiceStatus.Funded
+          : action === "release"
+          ? InvoiceStatus.Released
+          : InvoiceStatus.Disputed;
+
+      // Poll Soroban RPC briefly until the closed ledger reflects the updated invoice status.
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const latest = await fetchOnChainInvoice(onChainInvoice.id);
+        if (latest && latest.status === targetStatus) {
+          setOnChainInvoice(latest);
+          if (latest.status !== InvoiceStatus.Funded) {
+            setAccruedYield(BigInt(0));
+          }
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1_200));
+      }
+
+      await Promise.all([
+        loadInvoiceData({ silent: true }),
+        refreshBalance(),
+      ]);
+      router.refresh();
     } catch (error: unknown) {
       const rawMessage =
         error instanceof Error
