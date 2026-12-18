@@ -15,8 +15,63 @@ interface GlobalStoreContainer {
   __kovaStoreLoaded?: boolean;
 }
 
+interface UpstashConfig {
+  url: string;
+  token: string;
+}
+
+interface UpstashResponse<T> {
+  result?: T;
+  error?: string;
+}
+
 const DATA_DIR = path.resolve(process.cwd(), ".data");
 const STORE_FILE = path.join(DATA_DIR, "invoices.json");
+const REDIS_HASH_KEY = "kovavault:invoices";
+
+function getUpstashConfig(): UpstashConfig | null {
+  const url =
+    process.env.UPSTASH_REDIS_REST_URL?.trim() ||
+    process.env.KV_REST_API_URL?.trim();
+  const token =
+    process.env.UPSTASH_REDIS_REST_TOKEN?.trim() ||
+    process.env.KV_REST_API_TOKEN?.trim();
+
+  if (!url || !token) {
+    return null;
+  }
+
+  return {
+    url: url.replace(/\/+$/g, ""),
+    token,
+  };
+}
+
+async function upstashCommand<T>(
+  config: UpstashConfig,
+  command: string[]
+): Promise<T> {
+  const response = await fetch(config.url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${config.token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(command),
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error(`Upstash Redis request failed with status ${response.status}.`);
+  }
+
+  const payload = (await response.json()) as UpstashResponse<T>;
+  if (payload.error) {
+    throw new Error(`Upstash Redis error: ${payload.error}`);
+  }
+
+  return payload.result as T;
+}
 
 function getMemoryMap(): Map<string, StoredEncryptedInvoice> {
   const container = globalThis as unknown as GlobalStoreContainer;
@@ -41,6 +96,15 @@ function isStoredEncryptedInvoice(value: unknown): value is StoredEncryptedInvoi
   );
 }
 
+function parseStoredInvoiceJson(raw: string): StoredEncryptedInvoice | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isStoredEncryptedInvoice(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 async function hydrateFromDisk(): Promise<void> {
   const container = globalThis as unknown as GlobalStoreContainer;
   if (container.__kovaStoreLoaded) {
@@ -61,8 +125,8 @@ async function hydrateFromDisk(): Promise<void> {
       }
     }
   } catch {
-    // File does not exist yet or filesystem is read-only (e.g. serverless).
-    // In-memory map remains active as a clean fallback.
+    // File does not exist yet or filesystem is read-only.
+    // In-memory map remains active as a fallback.
   }
 }
 
@@ -72,7 +136,7 @@ async function persistToDisk(map: Map<string, StoredEncryptedInvoice>): Promise<
     const serialized = JSON.stringify(Array.from(map.values()), null, 2);
     await writeFile(STORE_FILE, serialized, "utf8");
   } catch {
-    // Gracefully fall back to in-memory storage on read-only serverless filesystems.
+    // Gracefully fall back to in-memory storage on read-only filesystems.
   }
 }
 
@@ -83,8 +147,6 @@ async function persistToDisk(map: Map<string, StoredEncryptedInvoice>): Promise<
 export async function saveEncryptedInvoice(
   record: StoredEncryptedInvoice
 ): Promise<StoredEncryptedInvoice> {
-  await hydrateFromDisk();
-  const map = getMemoryMap();
   const normalized: StoredEncryptedInvoice = {
     invoiceId: record.invoiceId,
     ciphertext: record.ciphertext,
@@ -93,6 +155,20 @@ export async function saveEncryptedInvoice(
     metadataHashHex: record.metadataHashHex.toLowerCase(),
     createdAt: record.createdAt,
   };
+
+  const upstash = getUpstashConfig();
+  if (upstash) {
+    await upstashCommand<number>(upstash, [
+      "HSET",
+      REDIS_HASH_KEY,
+      normalized.invoiceId,
+      JSON.stringify(normalized),
+    ]);
+    return normalized;
+  }
+
+  await hydrateFromDisk();
+  const map = getMemoryMap();
   map.set(normalized.invoiceId, normalized);
   await persistToDisk(map);
   return normalized;
@@ -104,6 +180,16 @@ export async function saveEncryptedInvoice(
 export async function getEncryptedInvoice(
   invoiceId: string
 ): Promise<StoredEncryptedInvoice | null> {
+  const upstash = getUpstashConfig();
+  if (upstash) {
+    const raw = await upstashCommand<string | null>(upstash, [
+      "HGET",
+      REDIS_HASH_KEY,
+      invoiceId,
+    ]);
+    return typeof raw === "string" ? parseStoredInvoiceJson(raw) : null;
+  }
+
   await hydrateFromDisk();
   const map = getMemoryMap();
   return map.get(invoiceId) ?? null;
@@ -113,6 +199,25 @@ export async function getEncryptedInvoice(
  * Lists all stored encrypted invoice blobs (newest first).
  */
 export async function listEncryptedInvoices(): Promise<StoredEncryptedInvoice[]> {
+  const upstash = getUpstashConfig();
+  if (upstash) {
+    const values = await upstashCommand<string[] | null>(upstash, [
+      "HVALS",
+      REDIS_HASH_KEY,
+    ]);
+    if (!Array.isArray(values)) {
+      return [];
+    }
+    const records: StoredEncryptedInvoice[] = [];
+    for (const raw of values) {
+      const parsed = parseStoredInvoiceJson(raw);
+      if (parsed) {
+        records.push(parsed);
+      }
+    }
+    return records.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
   await hydrateFromDisk();
   const map = getMemoryMap();
   return Array.from(map.values()).sort((a, b) =>

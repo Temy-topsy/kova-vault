@@ -6,10 +6,13 @@ import {
   Check,
   Copy,
   ExternalLink,
+  KeyRound,
   Loader2,
   Lock,
   Plus,
   RefreshCw,
+  ShieldCheck,
+  Wallet,
 } from "lucide-react";
 import { useWallet } from "@/components/WalletProvider";
 import { buildPaymentUrl, encryptInvoice } from "@/lib/crypto";
@@ -86,7 +89,15 @@ function statusBadgeClass(status: InvoiceStatus | null): string {
 }
 
 export default function DashboardPage() {
-  const { address, signXdr, refreshBalance, showToast } = useWallet();
+  const {
+    address,
+    isConnecting,
+    connectFreighter,
+    createLocalKeypair,
+    signXdr,
+    refreshBalance,
+    showToast,
+  } = useWallet();
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -149,8 +160,11 @@ export default function DashboardPage() {
   }, []);
 
   useEffect(() => {
+    if (!address) {
+      return;
+    }
     void loadInvoices();
-  }, [loadInvoices]);
+  }, [address, loadInvoices]);
 
   const handleCreateInvoice = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -327,6 +341,61 @@ export default function DashboardPage() {
     }
     return sum;
   }, BigInt(0));
+
+  if (!address) {
+    return (
+      <div className="mx-auto mt-10 max-w-lg rounded-lg border border-[#E4E4E7] bg-white p-8">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-4 w-4 text-[#059669]" />
+          <p className="font-mono-tabular text-xs uppercase tracking-wider text-[#52525B]">
+            Non-Custodial Identity
+          </p>
+        </div>
+
+        <h1 className="mt-3 text-2xl font-semibold tracking-tight text-[#09090B]">
+          Sign in with Stellar
+        </h1>
+        <p className="mt-2 text-sm leading-relaxed text-[#52525B]">
+          Your Stellar wallet is your non-custodial identity. Connect Freighter
+          or create a 1-click Testnet keypair to encrypt invoices locally,
+          publish commitments on-chain with zero XLM gas, and track live escrow
+          yield.
+        </p>
+
+        <div className="mt-6 flex flex-col gap-3 sm:flex-row">
+          <button
+            type="button"
+            onClick={() => void connectFreighter()}
+            disabled={isConnecting}
+            className="inline-flex flex-1 items-center justify-center gap-2 rounded-md border border-[#E4E4E7] bg-white px-4 py-2.5 text-xs font-medium text-[#09090B] transition-colors hover:bg-[#FAFAFA] disabled:opacity-50"
+          >
+            <Wallet className="h-4 w-4 text-[#52525B]" />
+            Connect Freighter
+          </button>
+          <button
+            type="button"
+            onClick={() => void createLocalKeypair()}
+            disabled={isConnecting}
+            className="inline-flex flex-1 items-center justify-center gap-2 rounded-md bg-[#0F172A] px-4 py-2.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            {isConnecting ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <KeyRound className="h-4 w-4" />
+            )}
+            {isConnecting
+              ? "Activating Testnet Key..."
+              : "1-Click Local Testnet Key"}
+          </button>
+        </div>
+
+        <p className="mt-4 text-xs text-[#52525B]">
+          For instant judge testing, the 1-Click Local Testnet Key activates a
+          fresh Stellar Testnet account and USDC trustline automatically.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-8">

@@ -189,11 +189,21 @@ export async function ensureUsdcTrustline(
     return;
   }
 
-  // Check Horizon Testnet balances to see if the trustline already exists.
+  // Check Horizon Testnet to see if the account exists and already holds the USDC trustline.
   const acctRes = await fetch(
     `${HORIZON_TESTNET_URL}/accounts/${encodeURIComponent(publicKey)}`
   );
-  if (acctRes.ok) {
+  if (acctRes.status === 404) {
+    // Fresh Varial/Freighter Testnet accounts are unfunded until activated by Friendbot.
+    const friendbotRes = await fetch(
+      `https://friendbot.stellar.org?addr=${encodeURIComponent(publicKey)}`
+    );
+    if (!friendbotRes.ok) {
+      throw new Error(
+        "Your Testnet account is not activated yet and Friendbot failed. Please fund it on Stellar Testnet and retry."
+      );
+    }
+  } else if (acctRes.ok) {
     const acctData = (await acctRes.json()) as {
       balances?: Array<{
         asset_type?: string;

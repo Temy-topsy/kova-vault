@@ -6,12 +6,15 @@ import {
   AlertTriangle,
   CheckCircle2,
   ExternalLink,
+  KeyRound,
   Loader2,
   Lock,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   TrendingUp,
+  UserCheck,
+  Wallet,
 } from "lucide-react";
 import { useWallet } from "@/components/WalletProvider";
 import {
@@ -49,7 +52,16 @@ const STEPPER_STAGES = [
 ] as const;
 
 export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
-  const { address, signXdr, refreshBalance, showToast } = useWallet();
+  const {
+    address,
+    usdcBalance,
+    isConnecting,
+    connectFreighter,
+    createLocalKeypair,
+    signXdr,
+    refreshBalance,
+    showToast,
+  } = useWallet();
 
   const [storedInvoice, setStoredInvoice] =
     useState<StoredEncryptedInvoice | null>(null);
@@ -209,6 +221,11 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
       let assembledXdr: string;
 
       if (action === "fund") {
+        if (usdcBalance !== null && usdcBalance < onChainInvoice.amount) {
+          throw new Error(
+            `Insufficient Testnet USDC balance ($${formatUsdc(usdcBalance)} available, $${formatUsdc(onChainInvoice.amount)} required). Click 'Get 1,000 Test USDC' in the top bar first.`
+          );
+        }
         const assembled = await escrowClient.fund_escrow({
           client: address,
           invoice_id: onChainInvoice.id,
@@ -262,12 +279,18 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
 
       await Promise.all([loadInvoiceData(), refreshBalance()]);
     } catch (error: unknown) {
+      const rawMessage =
+        error instanceof Error
+          ? error.message
+          : "Gasless escrow transaction failed.";
+      const friendlyMessage = rawMessage.includes("Error(Contract, #10)")
+        ? "Insufficient Testnet USDC balance to fund this escrow. Click 'Get 1,000 Test USDC' in the top bar first."
+        : rawMessage.includes("Error(Contract, #13)")
+        ? "Missing Testnet USDC trustline. Click 'Get 1,000 Test USDC' in the top bar to add it automatically."
+        : rawMessage;
       showToast({
         type: "error",
-        message:
-          error instanceof Error
-            ? error.message
-            : "Gasless escrow transaction failed.",
+        message: friendlyMessage,
       });
     } finally {
       setActiveAction(null);
@@ -284,6 +307,62 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
   }
 
   const currentStatus = onChainInvoice ? onChainInvoice.status : null;
+  const isFreelancer = Boolean(
+    address && onChainInvoice && address === onChainInvoice.freelancer
+  );
+  const isClient = Boolean(
+    address && onChainInvoice && onChainInvoice.client === address
+  );
+  const isProspectiveClient = Boolean(
+    address &&
+      onChainInvoice &&
+      currentStatus === InvoiceStatus.Created &&
+      !isFreelancer
+  );
+
+  const canFund = Boolean(
+    address &&
+      onChainInvoice &&
+      currentStatus === InvoiceStatus.Created &&
+      !isFreelancer
+  );
+  const canRelease = Boolean(
+    address &&
+      onChainInvoice &&
+      currentStatus === InvoiceStatus.Funded &&
+      isClient
+  );
+  const canDispute = Boolean(
+    address &&
+      onChainInvoice &&
+      currentStatus === InvoiceStatus.Funded &&
+      (isClient || isFreelancer)
+  );
+
+  const roleBadge = !address
+    ? {
+        label: "Not Connected (Read-Only)",
+        className: "border-[#E4E4E7] bg-[#FAFAFA] text-[#52525B]",
+      }
+    : isFreelancer
+    ? {
+        label: "Viewing as Freelancer (Issuer)",
+        className: "border-[#D4D4D8] bg-[#F4F4F5] text-[#09090B]",
+      }
+    : isClient
+    ? {
+        label: "Viewing as Client (Payer)",
+        className: "border-[#BAE6FD] bg-[#F0F9FF] text-[#0284C7]",
+      }
+    : isProspectiveClient
+    ? {
+        label: "Connected as Prospective Client",
+        className: "border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]",
+      }
+    : {
+        label: "Viewing as Observer (Read-Only)",
+        className: "border-[#E4E4E7] bg-[#FAFAFA] text-[#52525B]",
+      };
 
   return (
     <div className="mx-auto max-w-3xl space-y-6">
@@ -362,6 +441,18 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
 
       {/* Commitment Verification & Decrypted Invoice Details */}
       <section className="rounded-lg border border-[#E4E4E7] bg-white p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-3.5 py-2.5">
+          <div className="flex items-center gap-2 text-xs text-[#52525B]">
+            <UserCheck className="h-3.5 w-3.5 text-[#09090B]" />
+            <span>Session Role</span>
+          </div>
+          <span
+            className={`font-mono-tabular inline-flex items-center rounded border px-2.5 py-0.5 text-xs font-medium ${roleBadge.className}`}
+          >
+            {roleBadge.label}
+          </span>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4E4E7] pb-4">
           <div className="flex items-center gap-2">
             <Lock className="h-4 w-4 text-[#09090B]" />
@@ -452,18 +543,52 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
 
         {/* Escrow Action Buttons */}
         {onChainInvoice && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E4E4E7] pt-5">
-            {currentStatus === InvoiceStatus.Created && (
-              <>
+          <div className="space-y-3 border-t border-[#E4E4E7] pt-5">
+            {!address &&
+            (currentStatus === InvoiceStatus.Created ||
+              currentStatus === InvoiceStatus.Funded) ? (
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
                 <p className="text-xs text-[#52525B]">
-                  Zero XLM gas required. Principal locks into Soroban escrow
-                  until you approve release.
+                  Sign in with your Stellar wallet to fund, approve, or dispute
+                  this escrow with zero XLM gas.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void connectFreighter()}
+                    disabled={isConnecting}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#E4E4E7] bg-white px-3 py-2 text-xs font-medium text-[#09090B] transition-colors hover:bg-[#FAFAFA] disabled:opacity-50"
+                  >
+                    <Wallet className="h-3.5 w-3.5 text-[#52525B]" />
+                    Connect Wallet
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void createLocalKeypair()}
+                    disabled={isConnecting}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#0F172A] px-3.5 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    {isConnecting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <KeyRound className="h-3.5 w-3.5" />
+                    )}
+                    {isConnecting ? "Activating..." : "1-Click Local Key"}
+                  </button>
+                </div>
+              </div>
+            ) : currentStatus === InvoiceStatus.Created ? (
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                <p className="text-xs text-[#52525B]">
+                  {isFreelancer
+                    ? "You are viewing your own unpaid invoice as the Freelancer (Issuer). Share this link with your client or switch wallets to fund the escrow."
+                    : "Zero XLM gas required. Principal locks into Soroban escrow until you approve release."}
                 </p>
                 <button
                   type="button"
                   onClick={() => void executeEscrowAction("fund")}
-                  disabled={activeAction !== null}
-                  className="inline-flex items-center gap-2 rounded-md bg-[#0F172A] px-4 py-2.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                  disabled={!canFund || activeAction !== null}
+                  className="inline-flex shrink-0 items-center gap-2 rounded-md bg-[#0F172A] px-4 py-2.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {activeAction === "fund" && (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -471,52 +596,53 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
                   Fund Escrow (Gasless): ${formatUsdc(onChainInvoice.amount)}{" "}
                   USDC
                 </button>
-              </>
-            )}
-
-            {currentStatus === InvoiceStatus.Funded && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void executeEscrowAction("dispute")}
-                  disabled={activeAction !== null}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[#FECACA] bg-white px-3.5 py-2 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:opacity-50"
-                >
-                  {activeAction === "dispute" && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  )}
-                  Raise Dispute
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void executeEscrowAction("release")}
-                  disabled={activeAction !== null}
-                  className="inline-flex items-center gap-2 rounded-md bg-[#059669] px-4 py-2.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
-                >
-                  {activeAction === "release" ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                  )}
-                  Approve &amp; Release (Gasless)
-                </button>
-              </>
-            )}
-
-            {currentStatus === InvoiceStatus.Released && (
+              </div>
+            ) : currentStatus === InvoiceStatus.Funded ? (
+              <div className="space-y-3">
+                {!isClient && (
+                  <p className="text-xs text-[#52525B]">
+                    {isFreelancer
+                      ? "Only the paying client can approve and release funds. As the issuer, you may raise a dispute if needed."
+                      : "Only the paying client or issuing freelancer can act on this funded escrow."}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void executeEscrowAction("dispute")}
+                    disabled={!canDispute || activeAction !== null}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#FECACA] bg-white px-3.5 py-2 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {activeAction === "dispute" && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    Raise Dispute
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void executeEscrowAction("release")}
+                    disabled={!canRelease || activeAction !== null}
+                    className="inline-flex items-center gap-2 rounded-md bg-[#059669] px-4 py-2.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    {activeAction === "release" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    Approve &amp; Release (Gasless)
+                  </button>
+                </div>
+              </div>
+            ) : currentStatus === InvoiceStatus.Released ? (
               <p className="text-xs font-medium text-[#059669]">
                 Escrow settled. Net principal and freelancer yield share have
                 been transferred on-chain.
               </p>
-            )}
-
-            {currentStatus === InvoiceStatus.Disputed && (
+            ) : currentStatus === InvoiceStatus.Disputed ? (
               <p className="text-xs font-medium text-[#DC2626]">
                 Escrow is frozen under dispute pending arbiter resolution.
               </p>
-            )}
-
-            {currentStatus === InvoiceStatus.Refunded && (
+            ) : (
               <p className="text-xs font-medium text-[#52525B]">
                 Escrow has been refunded to the client.
               </p>
