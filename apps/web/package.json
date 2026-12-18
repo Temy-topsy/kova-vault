@@ -9,7 +9,9 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@stellar/freighter-api": "^6.0.2",
     "@stellar/stellar-sdk": "^17.5.0",
+    "lucide-react": "^1.94.0",
     "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"

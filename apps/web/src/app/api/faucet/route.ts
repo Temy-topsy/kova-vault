@@ -143,8 +143,11 @@ export async function POST(request: Request): Promise<NextResponse> {
       amount: FAUCET_AMOUNT_DISPLAY,
     });
   } catch (error: unknown) {
-    const message =
+    const rawMessage =
       error instanceof Error ? error.message : "Unexpected faucet error.";
+    const message = rawMessage.includes("Error(Contract, #13)")
+      ? "Destination account is missing a Testnet USDC trustline. Please retry from the UI to add it automatically."
+      : rawMessage;
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

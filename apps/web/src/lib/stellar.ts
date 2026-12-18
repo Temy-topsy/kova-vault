@@ -1,7 +1,25 @@
-import { Networks, StrKey, rpc } from "@stellar/stellar-sdk";
+import {
+  Account,
+  Address,
+  Asset,
+  BASE_FEE,
+  Contract,
+  Networks,
+  Operation,
+  StrKey,
+  TransactionBuilder,
+  rpc,
+  scValToNative,
+} from "@stellar/stellar-sdk";
 import type { ClientOptions as ContractClientOptions } from "@stellar/stellar-sdk/contract";
-import { Client as EscrowClient } from "@contracts/escrow";
+import {
+  Client as EscrowClient,
+  InvoiceStatus,
+  type Invoice,
+} from "@contracts/escrow";
 import { Client as YieldVaultClient } from "@contracts/yield-vault";
+
+export { InvoiceStatus, type Invoice };
 
 export const STELLAR_NETWORK =
   process.env.NEXT_PUBLIC_STELLAR_NETWORK ?? "testnet";
@@ -24,6 +42,14 @@ export const TEST_USDC_CONTRACT_ID =
   process.env.NEXT_PUBLIC_TEST_USDC_CONTRACT_ID ??
   "CA4EQPJK33ZONT6U64PUNHKPKVVAJT7BC7S274U25MLYQULCANHZWGOB";
 
+/** Deployed admin public key used solely as a read-only simulation source account. */
+export const READ_ONLY_SOURCE_PUBLIC_KEY =
+  "GDLXXGRPJVXWIOY54474UF7PUXCACDASXVB5KCMPRAYEEK7KKK7LFQDZ";
+
+export const TEST_USDC_ASSET_CODE = "USDC";
+export const TEST_USDC_ASSET_ISSUER = READ_ONLY_SOURCE_PUBLIC_KEY;
+export const HORIZON_TESTNET_URL = "https://horizon-testnet.stellar.org";
+
 export const ALLOWED_SPONSOR_CONTRACTS: ReadonlySet<string> = new Set([
   ESCROW_CONTRACT_ID,
   YIELD_VAULT_CONTRACT_ID,
@@ -32,6 +58,7 @@ export const ALLOWED_SPONSOR_CONTRACTS: ReadonlySet<string> = new Set([
 
 export const USDC_DECIMALS = 7;
 export const USDC_SCALE = BigInt(10_000_000);
+export const VAULT_APY_BPS = 450; // 4.50% APY
 
 export type ContractClientOverrides = Partial<
   Pick<ContractClientOptions, "publicKey" | "signTransaction" | "signAuthEntry">
@@ -72,6 +99,190 @@ export function createYieldVaultClient(
     rpcUrl: STELLAR_RPC_URL,
     ...overrides,
   });
+}
+
+/**
+ * Reads the live Testnet USDC balance (in 7-decimal stroops) for any G... or C... address.
+ */
+export async function fetchUsdcBalance(address: string): Promise<bigint> {
+  if (!isValidStellarAddress(address)) {
+    return BigInt(0);
+  }
+
+  const server = getSorobanRpcServer();
+  const dummyAccount = new Account(READ_ONLY_SOURCE_PUBLIC_KEY, "0");
+  const usdcContract = new Contract(TEST_USDC_CONTRACT_ID);
+
+  const tx = new TransactionBuilder(dummyAccount, {
+    fee: BASE_FEE,
+    networkPassphrase: STELLAR_NETWORK_PASSPHRASE,
+  })
+    .addOperation(usdcContract.call("balance", new Address(address).toScVal()))
+    .setTimeout(30)
+    .build();
+
+  const sim = await server.simulateTransaction(tx);
+  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) {
+    return BigInt(0);
+  }
+
+  const nativeValue: unknown = scValToNative(sim.result.retval);
+  if (typeof nativeValue === "bigint") {
+    return nativeValue;
+  }
+  if (typeof nativeValue === "number") {
+    return BigInt(nativeValue);
+  }
+  return BigInt(0);
+}
+
+/**
+ * Fetches an on-chain Invoice struct by u64 ID via read-only Soroban simulation.
+ */
+export async function fetchOnChainInvoice(
+  invoiceId: bigint
+): Promise<Invoice | null> {
+  try {
+    const client = createEscrowClient({
+      publicKey: READ_ONLY_SOURCE_PUBLIC_KEY,
+    });
+    const tx = await client.get_invoice({ invoice_id: invoiceId });
+    if (tx.result.isErr()) {
+      return null;
+    }
+    return tx.result.unwrap();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Previews the current withdrawable value (principal + accrued yield) for vault shares.
+ */
+export async function fetchPreviewWithdraw(shares: bigint): Promise<bigint> {
+  if (shares <= BigInt(0)) {
+    return BigInt(0);
+  }
+  try {
+    const client = createYieldVaultClient({
+      publicKey: READ_ONLY_SOURCE_PUBLIC_KEY,
+    });
+    const tx = await client.preview_withdraw({ shares });
+    if (tx.result.isErr()) {
+      return shares;
+    }
+    return tx.result.unwrap();
+  } catch {
+    return shares;
+  }
+}
+
+/**
+ * Ensures a classic G... Testnet account has a trustline for the deployed Testnet USDC SAC.
+ * No-ops immediately for C... smart accounts or accounts that already hold the trustline.
+ */
+export async function ensureUsdcTrustline(
+  publicKey: string,
+  signXdr: (xdr: string) => Promise<string>
+): Promise<void> {
+  if (!StrKey.isValidEd25519PublicKey(publicKey)) {
+    return;
+  }
+
+  // Check Horizon Testnet balances to see if the trustline already exists.
+  const acctRes = await fetch(
+    `${HORIZON_TESTNET_URL}/accounts/${encodeURIComponent(publicKey)}`
+  );
+  if (acctRes.ok) {
+    const acctData = (await acctRes.json()) as {
+      balances?: Array<{
+        asset_type?: string;
+        asset_code?: string;
+        asset_issuer?: string;
+      }>;
+    };
+    const hasTrustline = (acctData.balances ?? []).some(
+      (b) =>
+        b.asset_code === TEST_USDC_ASSET_CODE &&
+        b.asset_issuer === TEST_USDC_ASSET_ISSUER
+    );
+    if (hasTrustline) {
+      return;
+    }
+  }
+
+  const server = getSorobanRpcServer();
+  const sourceAccount = await server.getAccount(publicKey);
+  const usdcAsset = new Asset(TEST_USDC_ASSET_CODE, TEST_USDC_ASSET_ISSUER);
+
+  const tx = new TransactionBuilder(sourceAccount, {
+    fee: BASE_FEE,
+    networkPassphrase: STELLAR_NETWORK_PASSPHRASE,
+  })
+    .addOperation(Operation.changeTrust({ asset: usdcAsset }))
+    .setTimeout(30)
+    .build();
+
+  const signedXdr = await signXdr(tx.toXDR());
+  const signedTx = TransactionBuilder.fromXDR(
+    signedXdr,
+    STELLAR_NETWORK_PASSPHRASE
+  );
+  const sendRes = await server.sendTransaction(signedTx);
+
+  if (sendRes.status === "ERROR") {
+    throw new Error("Failed to establish Testnet USDC trustline.");
+  }
+
+  for (let attempt = 0; attempt < 15; attempt += 1) {
+    const status = await server.getTransaction(sendRes.hash);
+    if (status.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+      return;
+    }
+    if (status.status === rpc.Api.GetTransactionStatus.FAILED) {
+      throw new Error("Testnet USDC trustline transaction failed on-chain.");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+  }
+}
+
+/**
+ * Submits a user-signed XDR transaction to the backend gasless Fee-Bump relayer.
+ */
+export async function submitSponsoredTransaction(
+  signedTransactionXdr: string
+): Promise<{ txHash: string; status: string }> {
+  const response = await fetch("/api/sponsor", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transactionXdr: signedTransactionXdr }),
+  });
+
+  const data = (await response.json()) as {
+    txHash?: string;
+    status?: string;
+    error?: string;
+  };
+
+  if (!response.ok || !data.txHash) {
+    throw new Error(data.error ?? "Gasless transaction sponsorship failed.");
+  }
+
+  return {
+    txHash: data.txHash,
+    status: data.status ?? "SUCCESS",
+  };
+}
+
+/**
+ * Converts a 32-byte Uint8Array (Soroban BytesN<32>) into a lowercase 64-char hex string.
+ */
+export function bytesToHex(bytes: Uint8Array): string {
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
 }
 
 /**
@@ -135,6 +346,21 @@ export function isValidStellarAddress(address: string): boolean {
   return (
     StrKey.isValidEd25519PublicKey(address) || StrKey.isValidContract(address)
   );
+}
+
+export function statusLabel(status: InvoiceStatus): string {
+  switch (status) {
+    case InvoiceStatus.Created:
+      return "Pending";
+    case InvoiceStatus.Funded:
+      return "Funded";
+    case InvoiceStatus.Disputed:
+      return "Disputed";
+    case InvoiceStatus.Released:
+      return "Released";
+    case InvoiceStatus.Refunded:
+      return "Refunded";
+  }
 }
 
 export function stellarExpertTxUrl(txHash: string): string {
