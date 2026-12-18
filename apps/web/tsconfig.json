@@ -19,7 +19,11 @@
       }
     ],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@contracts/escrow": ["../../packages/contracts-client/escrow/src/index.ts"],
+      "@contracts/yield-vault": ["../../packages/contracts-client/yield-vault/src/index.ts"],
+      "@stellar/stellar-sdk": ["./node_modules/@stellar/stellar-sdk/lib/esm/index"],
+      "@stellar/stellar-sdk/contract": ["./node_modules/@stellar/stellar-sdk/lib/esm/contract/index"]
     }
   },
   "include": [

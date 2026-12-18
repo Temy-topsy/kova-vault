@@ -1,4 +1,4 @@
-import {VaultError, VaultState, ContractEvent} from './types.js';
+import {VaultError, VaultState, ContractEvent} from './types';
 import {Result, Spec, AssembledTransaction, Client as ContractClient, ClientOptions as ContractClientOptions, MethodOptions, ExternalExecutableRef} from '@stellar/stellar-sdk/contract';
 import {Address, xdr} from '@stellar/stellar-sdk';
 

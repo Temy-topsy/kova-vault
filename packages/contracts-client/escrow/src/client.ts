@@ -1,4 +1,4 @@
-import {Config, EscrowError, Invoice, ContractEvent} from './types.js';
+import {Config, EscrowError, Invoice, ContractEvent} from './types';
 import {Result, Spec, AssembledTransaction, Client as ContractClient, ClientOptions as ContractClientOptions, MethodOptions, ExternalExecutableRef} from '@stellar/stellar-sdk/contract';
 import {Address, xdr} from '@stellar/stellar-sdk';
 

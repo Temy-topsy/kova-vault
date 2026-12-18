@@ -13,6 +13,7 @@ export const VaultError = {
   7 : { message: "Unauthorized" },
   8 : { message: "Overflow" }
 }
+export type VaultError = (typeof VaultError)[keyof typeof VaultError];
 
 /**
  * Struct: VaultState

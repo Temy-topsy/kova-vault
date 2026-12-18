@@ -66,6 +66,7 @@ export const EscrowError = {
   7 : { message: "InvalidFeeBps" },
   8 : { message: "Overflow" }
 }
+export type EscrowError = (typeof EscrowError)[keyof typeof EscrowError];
 
 /**
  * Event: EscrowInitEvent
