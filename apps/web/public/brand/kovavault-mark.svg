@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="KovaVault">
+  <defs>
+    <linearGradient id="kv-mint-bright" x1="8" y1="6" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D4F7E2" />
+      <stop offset="55%" stop-color="#A8E6C1" />
+      <stop offset="100%" stop-color="#6BBF92" />
+    </linearGradient>
+    <linearGradient id="kv-forest-shade" x1="12" y1="14" x2="52" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3E7A63" />
+      <stop offset="100%" stop-color="#1F3D33" />
+    </linearGradient>
+  </defs>
+  <!-- Left vertical stem of isometric hexagonal K -->
+  <polygon points="10,18 19,13 19,51 10,46" fill="url(#kv-mint-bright)" />
+  <!-- Top facet -->
+  <polygon points="19,13 32,5.5 45,13 36,18 28,13.5 19,19" fill="url(#kv-mint-bright)" />
+  <!-- Upper-right outer wall -->
+  <polygon points="45,13 54,18 54,32 45,37 45,23 36,18" fill="url(#kv-forest-shade)" />
+  <!-- Center-right K diagonal arm (mint highlight) -->
+  <polygon points="19,32 45,17 54,22 28,37" fill="url(#kv-mint-bright)" />
+  <!-- Lower-right K diagonal leg (shaded ribbon) -->
+  <polygon points="28,37 37,32 54,42 54,46 45,51 28,41" fill="url(#kv-forest-shade)" />
+  <!-- Bottom-left closing facet -->
+  <polygon points="19,40 28,45 45,51 32,58.5 19,51" fill="url(#kv-mint-bright)" />
+  <!-- Deep inner shadow cut -->
+  <polygon points="19,23 24,20 24,44 19,47" fill="#0B0F0D" fill-opacity="0.55" />
+</svg>

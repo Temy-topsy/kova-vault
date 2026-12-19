@@ -34,3 +34,4 @@ npm run build
 3. **Rust Contracts:** Zero `.unwrap()` or `.expect()` in production `contracts/*/src/` code. Use `Result<T, Error>`, checked arithmetic (`checked_add`, `checked_sub`, `checked_mul`, `checked_div`), `require_auth()`, and `extend_ttl` on every storage write.
 4. **TypeScript:** Strict mode with zero `any` types in contract wrappers, `src/lib/`, or `src/app/api/`.
 5. **Prose Style:** Follow `cursor_rules.md` (do not use em dashes or en dashes as punctuation substitutes).
+6. **Visual Design:** Strictly follow `DESIGN_PRINCIPLES.md` (Obsidian `#0B0F0D`, Forest `#1F3D33`, Vault Mint `#A8E6C1`, Dusty Plum `#806172`, Paper `#F8FAF9`; `Satoshi` headings + `Inter` UI + `tabular-nums` monospace; extracted logo assets in `apps/web/public/brand/`).

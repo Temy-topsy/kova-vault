@@ -67,6 +67,16 @@ export function Navbar() {
               >
                 Demo Invoice
               </Link>
+              <Link
+                href="/admin"
+                className={
+                  pathname === "/admin"
+                    ? "font-medium text-[#09090B]"
+                    : "text-[#52525B] transition-colors hover:text-[#09090B]"
+                }
+              >
+                Arbiter
+              </Link>
             </nav>
           </div>
 

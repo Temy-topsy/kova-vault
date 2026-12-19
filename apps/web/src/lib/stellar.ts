@@ -46,6 +46,11 @@ export const TEST_USDC_CONTRACT_ID =
 export const READ_ONLY_SOURCE_PUBLIC_KEY =
   "GDLXXGRPJVXWIOY54474UF7PUXCACDASXVB5KCMPRAYEEK7KKK7LFQDZ";
 
+/** On-chain arbiter / admin public key authorized to call `resolve_dispute`. */
+export const ADMIN_PUBLIC_KEY =
+  process.env.NEXT_PUBLIC_ADMIN_PUBLIC_KEY?.trim() ||
+  READ_ONLY_SOURCE_PUBLIC_KEY;
+
 export const TEST_USDC_ASSET_CODE = "USDC";
 export const TEST_USDC_ASSET_ISSUER = READ_ONLY_SOURCE_PUBLIC_KEY;
 export const HORIZON_TESTNET_URL = "https://horizon-testnet.stellar.org";
