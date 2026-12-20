@@ -2,16 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import {
-  CheckCircle2,
-  Eye,
-  Loader2,
-  Lock,
-  RefreshCw,
-  RotateCcw,
-  Scale,
-  ShieldCheck,
-} from "lucide-react";
+import { Loader2, RefreshCw } from "lucide-react";
 import { useWallet } from "@/components/WalletProvider";
 import {
   ADMIN_PUBLIC_KEY,
@@ -124,16 +115,14 @@ export default function AdminArbiterPage() {
     if (!address || address !== ADMIN_PUBLIC_KEY) {
       showToast({
         type: "error",
-        message: `Unauthorized: connect the on-chain arbiter wallet (${truncateAddress(
-          ADMIN_PUBLIC_KEY,
-          5,
-          4
-        )}) to sign dispute resolutions.`,
+        message: "Only the arbiter wallet can resolve.",
       });
       return;
     }
 
-    const key = `${invoiceId.toString()}-${releaseToFreelancer ? "release" : "refund"}`;
+    const key = `${invoiceId.toString()}-${
+      releaseToFreelancer ? "release" : "refund"
+    }`;
     setResolvingKey(key);
 
     try {
@@ -168,8 +157,8 @@ export default function AdminArbiterPage() {
       showToast({
         type: "success",
         message: releaseToFreelancer
-          ? `Dispute resolved: invoice #${invoiceId.toString()} released to freelancer.`
-          : `Dispute resolved: invoice #${invoiceId.toString()} refunded to client.`,
+          ? `Invoice #${invoiceId.toString()} released to freelancer.`
+          : `Invoice #${invoiceId.toString()} refunded to client.`,
         txHash,
       });
 
@@ -190,288 +179,265 @@ export default function AdminArbiterPage() {
   return (
     <div className="space-y-8">
       {/* Header */}
-      <div className="flex flex-col justify-between gap-4 border-b border-[#E4E4E7] pb-6 sm:flex-row sm:items-end">
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div>
-          <p className="font-mono-tabular text-xs uppercase tracking-wider text-[#52525B]">
-            2-of-3 Escrow Arbitration
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#09090B]">
-            Arbiter Dispute Panel
+          <h1 className="font-display text-[28px] font-bold tracking-[-0.025em] text-[#0B0F0D] sm:text-[32px]">
+            Arbiter
           </h1>
+          <p className="mt-1 text-[15px] text-[#4B5E56]">
+            Hashes and amounts only. Titles stay encrypted.
+          </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadQueue()}
-          disabled={isLoading}
-          className="inline-flex items-center gap-1.5 self-start rounded-md border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs font-medium text-[#09090B] transition-colors hover:bg-[#FAFAFA] disabled:opacity-50"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 text-[#52525B] ${
-              isLoading ? "animate-spin" : ""
-            }`}
-          />
-          Refresh Queue
-        </button>
-      </div>
 
-      {/* Arbiter Authorization Status Banner */}
-      <div
-        className={`flex flex-col justify-between gap-3 rounded-lg border px-5 py-4 sm:flex-row sm:items-center ${
-          isAuthorizedArbiter
-            ? "border-[#A7F3D0] bg-[#ECFDF5]"
-            : "border-[#E4E4E7] bg-white"
-        }`}
-      >
         <div className="flex items-center gap-2.5">
-          {isAuthorizedArbiter ? (
-            <ShieldCheck className="h-4 w-4 shrink-0 text-[#059669]" />
-          ) : (
-            <Eye className="h-4 w-4 shrink-0 text-[#52525B]" />
-          )}
-          <p
-            className={`text-xs font-medium ${
-              isAuthorizedArbiter ? "text-[#065F46]" : "text-[#09090B]"
+          <button
+            type="button"
+            onClick={() => void loadQueue()}
+            disabled={isLoading}
+            className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[#DCE5DF] bg-white px-3.5 text-xs font-medium text-[#0B0F0D] hover:bg-[#F1F5F3] disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`}
+            />
+            Refresh
+          </button>
+          <span
+            className={`inline-flex h-9 items-center rounded-[10px] border px-3.5 text-xs font-medium ${
+              isAuthorizedArbiter
+                ? "border-[#BFE6CE] bg-[#E8F7EE] text-[#1F3D33]"
+                : "border-[#DCE5DF] bg-white text-[#4B5E56]"
             }`}
           >
-            {isAuthorizedArbiter
-              ? "Arbiter Mode Active (Authorized)"
-              : `Read-Only Mode (Only the on-chain arbiter ${truncateAddress(
-                  ADMIN_PUBLIC_KEY,
-                  5,
-                  4
-                )} can sign dispute resolutions)`}
-          </p>
+            {isAuthorizedArbiter ? "Admin authorized" : "Read-only"}
+          </span>
         </div>
-        <span className="font-mono-tabular text-xs text-[#52525B]">
-          Admin: {truncateAddress(ADMIN_PUBLIC_KEY, 6, 5)}
-        </span>
-      </div>
-
-      {/* Privacy Model Notice */}
-      <div className="flex items-start gap-3 rounded-lg border border-[#E4E4E7] bg-white px-5 py-4">
-        <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#09090B]" />
-        <p className="text-xs leading-relaxed text-[#52525B]">
-          <strong className="font-semibold text-[#09090B]">
-            Confidentiality Preserved:
-          </strong>{" "}
-          The arbiter inspects on-chain amounts, addresses, and SHA-256
-          commitment hashes without access to encrypted invoice titles or
-          descriptions unless a party shares the{" "}
-          <code className="font-mono-tabular text-[#09090B]">#key=</code>{" "}
-          fragment out-of-band.
-        </p>
       </div>
 
       {/* Disputed Escrows Queue */}
-      <section className="rounded-lg border border-[#E4E4E7] bg-white">
-        <div className="flex items-center justify-between border-b border-[#E4E4E7] px-6 py-4">
-          <div className="flex items-center gap-2">
-            <Scale className="h-4 w-4 text-[#DC2626]" />
-            <h2 className="text-sm font-semibold text-[#09090B]">
-              Disputed Escrows Queue
-            </h2>
-          </div>
-          <span className="font-mono-tabular text-xs text-[#DC2626]">
-            {disputedItems.length}{" "}
-            {disputedItems.length === 1 ? "dispute" : "disputes"}
-          </span>
+      {isLoading && disputedItems.length === 0 ? (
+        <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-[#E3EAE6] bg-white p-14 text-sm text-[#4B5E56]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#1F3D33]" />
+          Loading disputes...
         </div>
+      ) : disputedItems.length === 0 ? (
+        <div className="rounded-2xl border border-[#E3EAE6] bg-white p-14 text-center">
+          <p className="font-display text-base font-bold text-[#0B0F0D]">
+            No disputed escrows
+          </p>
+          <p className="mt-1.5 text-sm text-[#4B5E56]">
+            Nothing on-chain needs a decision right now.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {disputedItems.map((item) => {
+            const idStr = item.onChain.id.toString();
+            const isReleasing = resolvingKey === `${idStr}-release`;
+            const isRefunding = resolvingKey === `${idStr}-refund`;
 
-        {isLoading && disputedItems.length === 0 ? (
-          <div className="flex items-center justify-center gap-2 p-10 text-xs text-[#52525B]">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            Loading disputed escrows from Stellar Testnet...
-          </div>
-        ) : disputedItems.length === 0 ? (
-          <div className="p-10 text-center text-sm text-[#52525B]">
-            No disputed escrows on-chain right now.
-          </div>
-        ) : (
-          <div className="divide-y divide-[#E4E4E7]">
-            {disputedItems.map((item) => {
-              const idStr = item.onChain.id.toString();
-              const isReleasing = resolvingKey === `${idStr}-release`;
-              const isRefunding = resolvingKey === `${idStr}-refund`;
-
-              return (
-                <div
-                  key={idStr}
-                  className="flex flex-col justify-between gap-5 p-6 lg:flex-row lg:items-center"
-                >
-                  <div className="grid flex-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    <div>
-                      <p className="text-xs text-[#52525B]">Invoice</p>
-                      <p className="font-mono-tabular mt-0.5 text-sm font-semibold text-[#09090B]">
-                        #{idStr}
-                      </p>
-                      <Link
-                        href={`/pay/${idStr}`}
-                        className="mt-1 inline-block text-xs text-[#0284C7] hover:underline"
-                      >
-                        View Checkout Proof
-                      </Link>
-                    </div>
-
-                    <div>
-                      <p className="text-xs text-[#52525B]">Parties</p>
-                      <p className="font-mono-tabular mt-0.5 text-xs text-[#09090B]">
-                        Freelancer:{" "}
-                        {truncateAddress(item.onChain.freelancer, 6, 5)}
-                      </p>
-                      <p className="font-mono-tabular mt-0.5 text-xs text-[#52525B]">
-                        Client:{" "}
-                        {item.onChain.client
-                          ? truncateAddress(item.onChain.client, 6, 5)
-                          : "Unfunded"}
-                      </p>
-                    </div>
-
-                    <div>
-                      <p className="text-xs text-[#52525B]">
-                        Principal &amp; Yield
-                      </p>
-                      <p className="font-mono-tabular mt-0.5 text-xs font-semibold text-[#09090B]">
-                        ${formatUsdc(item.onChain.amount)} USDC
-                      </p>
-                      <p className="font-mono-tabular mt-0.5 text-xs text-[#059669]">
-                        +${formatUsdc(item.accruedYield, 4)} yield
-                      </p>
-                      <p className="font-mono-tabular mt-1 text-[11px] text-[#52525B]">
-                        Hash:{" "}
-                        {truncateAddress(
-                          bytesToHex(item.onChain.metadata_hash),
-                          8,
-                          6
-                        )}
-                      </p>
-                    </div>
+            return (
+              <div
+                key={idStr}
+                className="flex flex-col justify-between gap-5 rounded-2xl border border-[#E3EAE6] bg-white p-6 lg:flex-row lg:items-center"
+              >
+                <div className="grid flex-1 gap-4 text-sm sm:grid-cols-3">
+                  <div>
+                    <Link
+                      href={`/pay/${idStr}`}
+                      className="font-mono-tabular font-semibold text-[#0B0F0D] hover:underline"
+                    >
+                      Invoice #{idStr}
+                    </Link>
+                    <p className="font-mono-tabular mt-0.5 text-xs text-[#6B7E76]">
+                      Hash {truncateAddress(bytesToHex(item.onChain.metadata_hash), 5, 4)}
+                    </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleResolveDispute(item.onChain.id, true)
-                      }
-                      disabled={!isAuthorizedArbiter || resolvingKey !== null}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-[#059669] px-3.5 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      {isReleasing ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                      )}
-                      Release to Freelancer
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleResolveDispute(item.onChain.id, false)
-                      }
-                      disabled={!isAuthorizedArbiter || resolvingKey !== null}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-[#FECACA] bg-white px-3.5 py-2 text-xs font-medium text-[#DC2626] transition-colors hover:bg-[#FEF2F2] disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      {isRefunding ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RotateCcw className="h-3.5 w-3.5" />
-                      )}
-                      Refund to Client
-                    </button>
+                  <div>
+                    <p className="text-xs text-[#4B5E56]">Parties</p>
+                    <p className="font-mono-tabular mt-0.5 text-xs text-[#0B0F0D]">
+                      {truncateAddress(item.onChain.freelancer, 4, 4)} →{" "}
+                      {item.onChain.client
+                        ? truncateAddress(item.onChain.client, 4, 4)
+                        : "Unfunded"}
+                    </p>
+                  </div>
+
+                  <div>
+                    <p className="text-xs text-[#4B5E56]">Principal + yield</p>
+                    <p className="font-mono-tabular mt-0.5 text-sm font-semibold text-[#0B0F0D]">
+                      ${formatUsdc(item.onChain.amount)}{" "}
+                      <span className="text-xs font-medium text-[#1F3D33]">
+                        +${formatUsdc(item.accruedYield, 2)}
+                      </span>
+                    </p>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
 
-      {/* Audit Log Toggle for Recently Released / Refunded Escrows */}
-      <section className="rounded-lg border border-[#E4E4E7] bg-white">
+                <div className="flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleResolveDispute(item.onChain.id, true)
+                    }
+                    disabled={!isAuthorizedArbiter || resolvingKey !== null}
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-4 text-xs font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {isReleasing && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    Release to freelancer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleResolveDispute(item.onChain.id, false)
+                    }
+                    disabled={!isAuthorizedArbiter || resolvingKey !== null}
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] border border-[#DFC4D2] bg-white px-4 text-xs font-medium text-[#806172] transition-colors hover:bg-[#F9EFF4] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {isRefunding && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    Refund client
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {!isAuthorizedArbiter && (
+        <p className="text-xs text-[#6B7E76]">
+          Only the on-chain arbiter ({truncateAddress(ADMIN_PUBLIC_KEY, 5, 4)})
+          can sign resolutions.
+        </p>
+      )}
+
+      {/* Collapsible Settled Audit Log */}
+      <section className="overflow-hidden rounded-2xl border border-[#E3EAE6] bg-white">
         <div className="flex items-center justify-between px-6 py-4">
           <div>
-            <h2 className="text-sm font-semibold text-[#09090B]">
-              Settled Escrow Audit Log
+            <h2 className="font-display text-base font-bold text-[#0B0F0D]">
+              Settled audit log
             </h2>
-            <p className="text-xs text-[#52525B]">
-              Recently released or refunded invoices ({resolvedItems.length})
+            <p className="text-xs text-[#4B5E56]">
+              {resolvedItems.length} released or refunded
             </p>
           </div>
           <button
             type="button"
             onClick={() => setShowResolved((prev) => !prev)}
-            className="rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-1.5 text-xs font-medium text-[#09090B] hover:bg-white"
+            className="rounded-[10px] border border-[#DCE5DF] bg-white px-3.5 py-1.5 text-xs font-medium text-[#0B0F0D] hover:bg-[#F1F5F3]"
           >
-            {showResolved ? "Hide Audit Log" : "Show Audit Log"}
+            {showResolved ? "Hide" : "Show"}
           </button>
         </div>
 
         {showResolved && (
-          <div className="border-t border-[#E4E4E7]">
+          <div className="border-t border-[#E3EAE6]">
             {resolvedItems.length === 0 ? (
-              <div className="p-6 text-center text-xs text-[#52525B]">
-                No released or refunded invoices found yet.
+              <div className="p-8 text-center text-sm text-[#4B5E56]">
+                No settled escrows yet.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-[#E4E4E7] bg-[#FAFAFA] font-medium text-[#52525B]">
-                      <th className="px-6 py-3">Invoice</th>
-                      <th className="px-6 py-3">Outcome</th>
-                      <th className="px-6 py-3">Freelancer</th>
-                      <th className="px-6 py-3">Client</th>
-                      <th className="px-6 py-3 text-right">Principal</th>
-                      <th className="px-6 py-3">Commitment Hash</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E4E4E7]">
-                    {resolvedItems.map((item) => {
-                      const isReleased =
-                        item.onChain.status === InvoiceStatus.Released;
-                      return (
-                        <tr
-                          key={item.onChain.id.toString()}
-                          className="hover:bg-[#FAFAFA]"
-                        >
-                          <td className="font-mono-tabular px-6 py-3 font-semibold text-[#09090B]">
-                            #{item.onChain.id.toString()}
-                          </td>
-                          <td className="px-6 py-3">
-                            <span
-                              className={`font-mono-tabular inline-flex rounded border px-2 py-0.5 font-medium ${
-                                isReleased
-                                  ? "border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]"
-                                  : "border-[#E4E4E7] bg-[#FAFAFA] text-[#52525B]"
-                              }`}
-                            >
-                              {statusLabel(item.onChain.status)}
-                            </span>
-                          </td>
-                          <td className="font-mono-tabular px-6 py-3 text-[#52525B]">
-                            {truncateAddress(item.onChain.freelancer, 6, 5)}
-                          </td>
-                          <td className="font-mono-tabular px-6 py-3 text-[#52525B]">
+              <>
+                <div className="hidden sm:block">
+                  <table className="font-mono-tabular w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#E3EAE6] font-sans font-medium text-[#4B5E56]">
+                        <th className="px-6 py-3">Invoice</th>
+                        <th className="px-6 py-3">Outcome</th>
+                        <th className="px-6 py-3">Freelancer</th>
+                        <th className="px-6 py-3">Client</th>
+                        <th className="px-6 py-3 text-right">Principal</th>
+                        <th className="px-6 py-3 text-right">Hash</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E3EAE6]">
+                      {resolvedItems.map((item) => {
+                        const isReleased =
+                          item.onChain.status === InvoiceStatus.Released;
+                        return (
+                          <tr
+                            key={item.onChain.id.toString()}
+                            className="hover:bg-[#F8FAF9]"
+                          >
+                            <td className="px-6 py-3.5 font-semibold text-[#0B0F0D]">
+                              #{item.onChain.id.toString()}
+                            </td>
+                            <td className="px-6 py-3.5 font-sans">
+                              <span
+                                className={`inline-block rounded-lg border px-2 py-0.5 font-medium ${
+                                  isReleased
+                                    ? "border-[#1F3D33] bg-[#1F3D33] text-[#F8FAF9]"
+                                    : "border-[#DCE5DF] bg-[#F1F5F3] text-[#4B5E56]"
+                                }`}
+                              >
+                                {statusLabel(item.onChain.status)}
+                              </span>
+                            </td>
+                            <td className="px-6 py-3.5 text-[#4B5E56]">
+                              {truncateAddress(item.onChain.freelancer, 4, 4)}
+                            </td>
+                            <td className="px-6 py-3.5 text-[#4B5E56]">
+                              {item.onChain.client
+                                ? truncateAddress(item.onChain.client, 4, 4)
+                                : "--"}
+                            </td>
+                            <td className="px-6 py-3.5 text-right font-semibold text-[#0B0F0D]">
+                              ${formatUsdc(item.onChain.amount)}
+                            </td>
+                            <td className="px-6 py-3.5 text-right text-[#6B7E76]">
+                              {truncateAddress(
+                                bytesToHex(item.onChain.metadata_hash),
+                                4,
+                                4
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="divide-y divide-[#E3EAE6] sm:hidden">
+                  {resolvedItems.map((item) => {
+                    const isReleased =
+                      item.onChain.status === InvoiceStatus.Released;
+                    return (
+                      <div
+                        key={item.onChain.id.toString()}
+                        className="flex items-center justify-between px-5 py-3.5 text-xs"
+                      >
+                        <div>
+                          <p className="font-mono-tabular font-semibold text-[#0B0F0D]">
+                            #{item.onChain.id.toString()} · $
+                            {formatUsdc(item.onChain.amount)}
+                          </p>
+                          <p className="font-mono-tabular mt-0.5 text-[#6B7E76]">
+                            {truncateAddress(item.onChain.freelancer, 4, 4)} →{" "}
                             {item.onChain.client
-                              ? truncateAddress(item.onChain.client, 6, 5)
+                              ? truncateAddress(item.onChain.client, 4, 4)
                               : "--"}
-                          </td>
-                          <td className="font-mono-tabular px-6 py-3 text-right font-medium text-[#09090B]">
-                            ${formatUsdc(item.onChain.amount)}
-                          </td>
-                          <td className="font-mono-tabular px-6 py-3 text-[#52525B]">
-                            {truncateAddress(
-                              bytesToHex(item.onChain.metadata_hash),
-                              8,
-                              6
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                          </p>
+                        </div>
+                        <span
+                          className={`rounded-lg border px-2 py-0.5 font-medium ${
+                            isReleased
+                              ? "border-[#1F3D33] bg-[#1F3D33] text-[#F8FAF9]"
+                              : "border-[#DCE5DF] bg-[#F1F5F3] text-[#4B5E56]"
+                          }`}
+                        >
+                          {statusLabel(item.onChain.status)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </div>
         )}

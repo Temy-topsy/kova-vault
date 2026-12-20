@@ -1,21 +1,31 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import Link from "next/link";
 import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+  type FormEvent,
+} from "react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  ArrowRight,
   Check,
   Copy,
   ExternalLink,
-  KeyRound,
   Loader2,
   Lock,
-  Plus,
   RefreshCw,
-  ShieldCheck,
-  Wallet,
+  X,
 } from "lucide-react";
 import { useWallet } from "@/components/WalletProvider";
-import { buildPaymentUrl, encryptInvoice } from "@/lib/crypto";
+import {
+  buildPaymentUrl,
+  decryptInvoice,
+  encryptInvoice,
+  type InvoicePayload,
+} from "@/lib/crypto";
 import {
   InvoiceStatus,
   TEST_USDC_CONTRACT_ID,
@@ -26,7 +36,6 @@ import {
   parseUsdc,
   statusLabel,
   stellarExpertTxUrl,
-  truncateAddress,
   type Invoice,
 } from "@/lib/stellar";
 import type { StoredEncryptedInvoice } from "@/lib/invoice-store";
@@ -36,6 +45,7 @@ interface EnrichedInvoice {
   onChain: Invoice | null;
   accruedYield: bigint;
   localKey: string | null;
+  decrypted: InvoicePayload | null;
 }
 
 interface CreatedLinkState {
@@ -43,6 +53,16 @@ interface CreatedLinkState {
   paymentUrl: string;
   txHash: string;
 }
+
+type StatusFilter = "All" | "Pending" | "Funded" | "Disputed" | "Released";
+
+const FILTER_OPTIONS: readonly StatusFilter[] = [
+  "All",
+  "Pending",
+  "Funded",
+  "Disputed",
+  "Released",
+];
 
 const LOCAL_KEYS_STORAGE = "kovavault_invoice_keys";
 
@@ -75,22 +95,25 @@ function saveLocalKey(invoiceId: string, key: string): void {
 function statusBadgeClass(status: InvoiceStatus | null): string {
   switch (status) {
     case InvoiceStatus.Funded:
-      return "border-[#BAE6FD] bg-[#F0F9FF] text-[#0284C7]";
+      return "bg-[#E8F7EE] border-[#BFE6CE] text-[#1F3D33]";
     case InvoiceStatus.Released:
-      return "border-[#A7F3D0] bg-[#ECFDF5] text-[#059669]";
+      return "bg-[#1F3D33] border-[#1F3D33] text-[#F8FAF9]";
     case InvoiceStatus.Disputed:
-      return "border-[#FECACA] bg-[#FEF2F2] text-[#DC2626]";
+      return "bg-[#F9EFF4] border-[#DFC4D2] text-[#806172]";
     case InvoiceStatus.Refunded:
-      return "border-[#E4E4E7] bg-[#FAFAFA] text-[#52525B]";
+      return "bg-[#F1F5F3] border-[#DCE5DF] text-[#4B5E56]";
     case InvoiceStatus.Created:
     default:
-      return "border-[#FDE68A] bg-[#FFFBEB] text-[#D97706]";
+      return "bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]";
   }
 }
 
-export default function DashboardPage() {
+function DashboardContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const {
     address,
+    usdcBalance,
     isConnecting,
     connectFreighter,
     createLocalKeypair,
@@ -99,16 +122,27 @@ export default function DashboardPage() {
     showToast,
   } = useWallet();
 
+  const [isModalOpen, setIsModalOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [clientLabel, setClientLabel] = useState("");
-  const [amountInput, setAmountInput] = useState("250");
+  const [amountInput, setAmountInput] = useState("250.00");
   const [isCreating, setIsCreating] = useState(false);
   const [createdLink, setCreatedLink] = useState<CreatedLinkState | null>(null);
   const [copied, setCopied] = useState(false);
 
   const [invoices, setInvoices] = useState<EnrichedInvoice[]>([]);
   const [isLoadingList, setIsLoadingList] = useState(true);
+  const [activeFilter, setActiveFilter] = useState<StatusFilter>("All");
+
+  // Open modal automatically when arriving via sidebar "Create Invoice" link (?create=1).
+  useEffect(() => {
+    if (address && searchParams.get("create") === "1") {
+      setCreatedLink(null);
+      setIsModalOpen(true);
+      router.replace("/dashboard", { scroll: false });
+    }
+  }, [address, searchParams, router]);
 
   const loadInvoices = useCallback(async () => {
     setIsLoadingList(true);
@@ -127,6 +161,8 @@ export default function DashboardPage() {
         storedList.map(async (stored): Promise<EnrichedInvoice> => {
           let onChain: Invoice | null = null;
           let accruedYield = BigInt(0);
+          const localKey = localKeys[stored.invoiceId] ?? null;
+          let decrypted: InvoicePayload | null = null;
 
           if (/^\d+$/.test(stored.invoiceId)) {
             onChain = await fetchOnChainInvoice(BigInt(stored.invoiceId));
@@ -144,11 +180,27 @@ export default function DashboardPage() {
             }
           }
 
+          if (localKey) {
+            try {
+              decrypted = await decryptInvoice(
+                {
+                  ciphertext: stored.ciphertext,
+                  iv: stored.iv,
+                  salt: stored.salt,
+                },
+                localKey
+              );
+            } catch {
+              decrypted = null;
+            }
+          }
+
           return {
             stored,
             onChain,
             accruedYield,
-            localKey: localKeys[stored.invoiceId] ?? null,
+            localKey,
+            decrypted,
           };
         })
       );
@@ -172,8 +224,7 @@ export default function DashboardPage() {
     if (!address) {
       showToast({
         type: "error",
-        message:
-          "Connect Freighter or click '1-Click Local Key' in the header first.",
+        message: "Connect Freighter or create a 1-Click Local Key first.",
       });
       return;
     }
@@ -185,7 +236,7 @@ export default function DashboardPage() {
     if (!trimmedTitle || !trimmedDescription) {
       showToast({
         type: "error",
-        message: "Provide both an invoice title and deliverable description.",
+        message: "Provide both an invoice title and deliverable scope.",
       });
       return;
     }
@@ -209,7 +260,6 @@ export default function DashboardPage() {
     setCreatedLink(null);
 
     try {
-      // 1. Encrypt invoice details locally in the browser (never send plaintext to the server).
       const createdAt = new Date().toISOString();
       const encrypted = await encryptInvoice({
         title: trimmedTitle,
@@ -218,7 +268,6 @@ export default function DashboardPage() {
         createdAt,
       });
 
-      // 2. Build & simulate the Soroban create_invoice transaction to obtain the on-chain ID.
       const escrowClient = createEscrowClient({ publicKey: address });
       const assembled = await escrowClient.create_invoice({
         freelancer: address,
@@ -235,7 +284,6 @@ export default function DashboardPage() {
 
       const onChainInvoiceId = assembled.result.unwrap().toString();
 
-      // 3. Sign XDR with connected wallet and submit gaslessly via /api/sponsor.
       const signedXdr = await signXdr(assembled.toXDR());
       const sponsorResult = await fetch("/api/sponsor", {
         method: "POST",
@@ -253,7 +301,6 @@ export default function DashboardPage() {
         );
       }
 
-      // 4. Persist encrypted ciphertext blob keyed by the on-chain invoice ID.
       const storeResponse = await fetch("/api/invoices", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -268,7 +315,9 @@ export default function DashboardPage() {
       });
 
       if (!storeResponse.ok) {
-        throw new Error("Invoice created on-chain, but ciphertext storage failed.");
+        throw new Error(
+          "Invoice created on-chain, but ciphertext storage failed."
+        );
       }
 
       saveLocalKey(onChainInvoiceId, encrypted.shareableKey);
@@ -287,11 +336,11 @@ export default function DashboardPage() {
       setTitle("");
       setDescription("");
       setClientLabel("");
-      setAmountInput("250");
+      setAmountInput("250.00");
 
       showToast({
         type: "success",
-        message: `Encrypted invoice #${onChainInvoiceId} created gaslessly on Stellar Testnet.`,
+        message: `Encrypted invoice #${onChainInvoiceId} created.`,
         txHash: sponsorData.txHash,
       });
 
@@ -318,7 +367,56 @@ export default function DashboardPage() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Compute live KPI totals from on-chain escrow records.
+  const openCreateModal = () => {
+    setCreatedLink(null);
+    setIsModalOpen(true);
+  };
+
+  // Wallet Gate Screen — centered vertically & horizontally on Paper canvas
+  if (!address) {
+    return (
+      <div className="my-auto flex justify-center py-8">
+        <div className="w-full max-w-[480px] rounded-2xl border border-[#E3EAE6] bg-white p-8 sm:p-10">
+          <img
+            src="/brand/kovavault-mark.svg"
+            alt="KovaVault"
+            width={36}
+            height={36}
+            className="h-9 w-9"
+          />
+          <h1 className="font-display mt-5 text-[28px] font-bold tracking-[-0.025em] text-[#0B0F0D]">
+            Sign in with Stellar
+          </h1>
+          <p className="mt-2.5 text-[15px] leading-[1.6] text-[#4B5E56]">
+            Your Stellar wallet is your identity. No email, no password, and
+            your keys never leave your device.
+          </p>
+
+          <div className="mt-7 flex flex-col gap-3 sm:flex-row">
+            <button
+              type="button"
+              onClick={() => void createLocalKeypair()}
+              disabled={isConnecting}
+              className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-5 text-sm font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              {isConnecting && <Loader2 className="h-4 w-4 animate-spin" />}
+              {isConnecting ? "Activating..." : "1-Click Local Key"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void connectFreighter()}
+              disabled={isConnecting}
+              className="inline-flex h-11 flex-1 items-center justify-center rounded-[10px] border border-[#DCE5DF] bg-white px-5 text-sm font-medium text-[#0B0F0D] transition-colors hover:bg-[#F1F5F3] disabled:opacity-50"
+            >
+              Connect Freighter
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Live KPI totals
   const totalLocked = invoices.reduce((sum, item) => {
     if (
       item.onChain &&
@@ -342,359 +440,498 @@ export default function DashboardPage() {
     return sum;
   }, BigInt(0));
 
-  if (!address) {
-    return (
-      <div className="mx-auto mt-10 max-w-lg rounded-lg border border-[#E4E4E7] bg-white p-8">
-        <div className="flex items-center gap-2">
-          <ShieldCheck className="h-4 w-4 text-[#059669]" />
-          <p className="font-mono-tabular text-xs uppercase tracking-wider text-[#52525B]">
-            Non-Custodial Identity
-          </p>
-        </div>
+  // Auto-hiding Getting Started checklist
+  const hasUsdc = usdcBalance !== null && usdcBalance > BigInt(0);
+  const hasCreated = invoices.length > 0;
+  const hasFundedOrReleased = invoices.some(
+    (i) =>
+      i.onChain &&
+      (i.onChain.status === InvoiceStatus.Funded ||
+        i.onChain.status === InvoiceStatus.Released)
+  );
+  const completedSteps =
+    1 + (hasUsdc ? 1 : 0) + (hasCreated ? 1 : 0) + (hasFundedOrReleased ? 1 : 0);
 
-        <h1 className="mt-3 text-2xl font-semibold tracking-tight text-[#09090B]">
-          Sign in with Stellar
-        </h1>
-        <p className="mt-2 text-sm leading-relaxed text-[#52525B]">
-          Your Stellar wallet is your non-custodial identity. Connect Freighter
-          or create a 1-click Testnet keypair to encrypt invoices locally,
-          publish commitments on-chain with zero XLM gas, and track live escrow
-          yield.
-        </p>
+  const steps = [
+    { label: "Connect wallet", done: true },
+    { label: "Get test USDC", done: hasUsdc },
+    { label: "Create invoice", done: hasCreated },
+    { label: "Fund & release", done: hasFundedOrReleased },
+  ];
 
-        <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-          <button
-            type="button"
-            onClick={() => void connectFreighter()}
-            disabled={isConnecting}
-            className="inline-flex flex-1 items-center justify-center gap-2 rounded-md border border-[#E4E4E7] bg-white px-4 py-2.5 text-xs font-medium text-[#09090B] transition-colors hover:bg-[#FAFAFA] disabled:opacity-50"
-          >
-            <Wallet className="h-4 w-4 text-[#52525B]" />
-            Connect Freighter
-          </button>
-          <button
-            type="button"
-            onClick={() => void createLocalKeypair()}
-            disabled={isConnecting}
-            className="inline-flex flex-1 items-center justify-center gap-2 rounded-md bg-[#0F172A] px-4 py-2.5 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
-          >
-            {isConnecting ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <KeyRound className="h-4 w-4" />
-            )}
-            {isConnecting
-              ? "Activating Testnet Key..."
-              : "1-Click Local Testnet Key"}
-          </button>
-        </div>
-
-        <p className="mt-4 text-xs text-[#52525B]">
-          For instant judge testing, the 1-Click Local Testnet Key activates a
-          fresh Stellar Testnet account and USDC trustline automatically.
-        </p>
-      </div>
-    );
-  }
+  const filteredInvoices = invoices.filter((item) => {
+    if (activeFilter === "All") {
+      return true;
+    }
+    if (!item.onChain) {
+      return activeFilter === "Pending";
+    }
+    return statusLabel(item.onChain.status) === activeFilter;
+  });
 
   return (
     <div className="space-y-8">
-      <div className="flex flex-col justify-between gap-4 border-b border-[#E4E4E7] pb-6 sm:flex-row sm:items-end">
-        <div>
-          <p className="font-mono-tabular text-xs uppercase tracking-wider text-[#52525B]">
-            Freelancer Ledger
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#09090B]">
-            Invoices &amp; Yield-Bearing Escrow
-          </h1>
-        </div>
-        <button
-          type="button"
-          onClick={() => void loadInvoices()}
-          disabled={isLoadingList}
-          className="inline-flex items-center gap-1.5 self-start rounded-md border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs font-medium text-[#09090B] transition-colors hover:bg-[#FAFAFA] disabled:opacity-50"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 text-[#52525B] ${
-              isLoadingList ? "animate-spin" : ""
-            }`}
-          />
-          Refresh On-Chain State
-        </button>
+      {/* Clean Page Title */}
+      <div>
+        <h1 className="font-display text-[28px] font-bold tracking-[-0.025em] text-[#0B0F0D] sm:text-[32px]">
+          Vault Overview
+        </h1>
+        <p className="mt-1 text-[15px] text-[#4B5E56]">
+          Your escrow balances, accrued yield, and invoices.
+        </p>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="rounded-lg border border-[#E4E4E7] bg-white p-5">
-          <p className="text-xs font-medium text-[#52525B]">
-            Total Locked Escrow
+      {/* Auto-Hiding Progress Bar (disappears once all 4 steps are done) */}
+      {completedSteps < 4 && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-[#E3EAE6] bg-white px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <span className="text-sm font-semibold text-[#0B0F0D]">
+            Setup · {completedSteps}/4 complete
+          </span>
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+            {steps.map((step, idx) => (
+              <span
+                key={step.label}
+                className={`inline-flex items-center gap-1.5 font-medium ${
+                  step.done ? "text-[#1F3D33]" : "text-[#6B7E76]"
+                }`}
+              >
+                <span
+                  className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
+                    step.done
+                      ? "bg-[#A8E6C1] text-[#0B0F0D]"
+                      : "bg-[#EEF3F0] text-[#6B7E76]"
+                  }`}
+                >
+                  {step.done ? "✓" : idx + 1}
+                </span>
+                {step.label}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 3 Airy KPI Cards */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:gap-5">
+        <div className="rounded-2xl border border-[#E3EAE6] bg-white p-6">
+          <p className="text-[13px] font-medium text-[#4B5E56]">
+            Locked in escrow
           </p>
-          <p className="font-mono-tabular mt-2 text-2xl font-semibold text-[#0284C7]">
+          <p className="font-mono-tabular mt-2.5 text-[28px] font-bold tracking-tight text-[#0B0F0D]">
             ${formatUsdc(totalLocked)}
           </p>
         </div>
-        <div className="rounded-lg border border-[#E4E4E7] bg-white p-5">
-          <p className="text-xs font-medium text-[#52525B]">
-            Live Accrued Yield (4.50% APY)
+
+        <div className="rounded-2xl border border-[#E3EAE6] bg-white p-6">
+          <p className="text-[13px] font-medium text-[#4B5E56]">
+            Live yield · 4.50% APY
           </p>
-          <p className="font-mono-tabular mt-2 text-2xl font-semibold text-[#059669]">
+          <p className="font-mono-tabular mt-2.5 text-[28px] font-bold tracking-tight text-[#1F3D33]">
             +${formatUsdc(totalAccruedYield, 4)}
           </p>
         </div>
-        <div className="rounded-lg border border-[#E4E4E7] bg-white p-5">
-          <p className="text-xs font-medium text-[#52525B]">Released Payouts</p>
-          <p className="font-mono-tabular mt-2 text-2xl font-semibold text-[#09090B]">
+
+        <div className="rounded-2xl border border-[#E3EAE6] bg-white p-6">
+          <p className="text-[13px] font-medium text-[#4B5E56]">
+            Released payouts
+          </p>
+          <p className="font-mono-tabular mt-2.5 text-[28px] font-bold tracking-tight text-[#0B0F0D]">
             ${formatUsdc(totalReleased)}
           </p>
         </div>
       </div>
 
-      {/* Create Encrypted Invoice Form */}
-      <section className="rounded-lg border border-[#E4E4E7] bg-white p-6">
-        <div className="flex items-center justify-between border-b border-[#E4E4E7] pb-4">
-          <div className="flex items-center gap-2">
-            <Lock className="h-4 w-4 text-[#059669]" />
-            <h2 className="text-sm font-semibold text-[#09090B]">
+      {/* Create Encrypted Invoice Action Banner (opens focused modal) */}
+      <section className="flex flex-col justify-between gap-6 rounded-2xl border border-[#E3EAE6] bg-white p-6 sm:flex-row sm:items-center sm:p-8">
+        <div className="flex items-start gap-4">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#E8F7EE] text-[#1F3D33]">
+            <Lock strokeWidth={1.75} className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="font-display text-[20px] font-bold tracking-[-0.02em] text-[#0B0F0D]">
               Create Encrypted Invoice
             </h2>
+            <p className="mt-1 text-sm text-[#4B5E56]">
+              Encrypt invoice details locally and share a private payment link.
+            </p>
           </div>
-          <span className="font-mono-tabular text-xs text-[#52525B]">
-            AES-256-GCM / Gasless Fee-Bump
-          </span>
         </div>
 
-        <form onSubmit={(e) => void handleCreateInvoice(e)} className="mt-5 space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="invoice-title"
-                className="block text-xs font-medium text-[#09090B]"
-              >
-                Invoice Title
-              </label>
-              <input
-                id="invoice-title"
-                type="text"
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Brand Identity & Design System"
-                className="mt-1.5 w-full rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-2 text-sm text-[#09090B] placeholder:text-[#A1A1AA] focus:border-[#09090B] focus:bg-white focus:outline-none"
-              />
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label
-                  htmlFor="invoice-amount"
-                  className="block text-xs font-medium text-[#09090B]"
-                >
-                  Amount (USDC)
-                </label>
-                <input
-                  id="invoice-amount"
-                  type="text"
-                  inputMode="decimal"
-                  required
-                  value={amountInput}
-                  onChange={(e) => setAmountInput(e.target.value)}
-                  placeholder="250.00"
-                  className="font-mono-tabular mt-1.5 w-full rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-2 text-sm text-[#09090B] placeholder:text-[#A1A1AA] focus:border-[#09090B] focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="invoice-client"
-                  className="block text-xs font-medium text-[#09090B]"
-                >
-                  Client Label (Optional)
-                </label>
-                <input
-                  id="invoice-client"
-                  type="text"
-                  value={clientLabel}
-                  onChange={(e) => setClientLabel(e.target.value)}
-                  placeholder="Acme Labs UK"
-                  className="mt-1.5 w-full rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-2 text-sm text-[#09090B] placeholder:text-[#A1A1AA] focus:border-[#09090B] focus:bg-white focus:outline-none"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor="invoice-description"
-              className="block text-xs font-medium text-[#09090B]"
-            >
-              Deliverable Scope (Encrypted Locally)
-            </label>
-            <textarea
-              id="invoice-description"
-              rows={3}
-              required
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="List deliverables, milestone acceptance criteria, and timeline..."
-              className="mt-1.5 w-full rounded-md border border-[#E4E4E7] bg-[#FAFAFA] px-3 py-2 text-sm text-[#09090B] placeholder:text-[#A1A1AA] focus:border-[#09090B] focus:bg-white focus:outline-none"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <p className="text-xs text-[#52525B]">
-              Plaintext never leaves your browser. The decryption key is embedded
-              only in the shareable URL hash fragment.
-            </p>
-            <button
-              type="submit"
-              disabled={isCreating}
-              className="inline-flex items-center gap-2 rounded-md bg-[#0F172A] px-4 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
-            >
-              {isCreating ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Plus className="h-3.5 w-3.5" />
-              )}
-              {isCreating
-                ? "Encrypting & Submitting..."
-                : "Create Encrypted Invoice (Gasless)"}
-            </button>
-          </div>
-        </form>
-
-        {createdLink && (
-          <div className="mt-6 rounded-md border border-[#A7F3D0] bg-[#ECFDF5] p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-[#065F46]">
-                Invoice #{createdLink.invoiceId} Ready to Share
-              </p>
-              <a
-                href={stellarExpertTxUrl(createdLink.txHash)}
-                target="_blank"
-                rel="noreferrer"
-                className="font-mono-tabular inline-flex items-center gap-1 text-xs text-[#0284C7] hover:underline"
-              >
-                On-Chain TX
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            </div>
-            <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center">
-              <code className="font-mono-tabular flex-1 overflow-x-auto rounded border border-[#A7F3D0] bg-white px-3 py-2 text-xs text-[#09090B]">
-                {createdLink.paymentUrl}
-              </code>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleCopyLink()}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#0F172A] px-3 py-2 text-xs font-medium text-white hover:opacity-90"
-                >
-                  {copied ? (
-                    <Check className="h-3.5 w-3.5 text-[#34D399]" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                  {copied ? "Copied" : "Copy Link"}
-                </button>
-                <Link
-                  href={`/pay/${createdLink.invoiceId}#key=${
-                    readLocalKeys()[createdLink.invoiceId] ?? ""
-                  }`}
-                  className="inline-flex items-center rounded-md border border-[#E4E4E7] bg-white px-3 py-2 text-xs font-medium text-[#09090B] hover:bg-[#FAFAFA]"
-                >
-                  Open
-                </Link>
-              </div>
-            </div>
-          </div>
-        )}
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-6 text-sm font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90"
+        >
+          Create Invoice
+          <ArrowRight className="h-4 w-4" />
+        </button>
       </section>
 
-      {/* Invoices Ledger Table */}
-      <section className="rounded-lg border border-[#E4E4E7] bg-white">
-        <div className="flex items-center justify-between border-b border-[#E4E4E7] px-6 py-4">
-          <h2 className="text-sm font-semibold text-[#09090B]">
-            On-Chain Invoice Ledger
+      {/* Recent Invoices Ledger */}
+      <section className="space-y-4">
+        <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <h2 className="font-display text-[20px] font-bold tracking-[-0.02em] text-[#0B0F0D]">
+            Recent Invoices
           </h2>
-          <span className="font-mono-tabular text-xs text-[#52525B]">
-            {invoices.length} {invoices.length === 1 ? "record" : "records"}
-          </span>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {FILTER_OPTIONS.map((filter) => (
+              <button
+                key={filter}
+                type="button"
+                onClick={() => setActiveFilter(filter)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                  activeFilter === filter
+                    ? "bg-[#1F3D33] text-[#F8FAF9]"
+                    : "text-[#4B5E56] hover:bg-[#EDF2EF] hover:text-[#0B0F0D]"
+                }`}
+              >
+                {filter}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => void loadInvoices()}
+              disabled={isLoadingList}
+              aria-label="Refresh invoices"
+              className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCE5DF] bg-white px-2.5 text-xs font-medium text-[#4B5E56] transition-colors hover:bg-[#F1F5F3] hover:text-[#0B0F0D]"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isLoadingList ? "animate-spin" : ""}`}
+              />
+              Sync
+            </button>
+          </div>
         </div>
 
         {isLoadingList && invoices.length === 0 ? (
-          <div className="flex items-center justify-center gap-2 p-10 text-xs text-[#52525B]">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            Syncing encrypted invoices with Stellar Testnet...
+          <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-[#E3EAE6] bg-white p-12 text-sm text-[#4B5E56]">
+            <Loader2 className="h-4 w-4 animate-spin text-[#1F3D33]" />
+            Loading invoices...
           </div>
-        ) : invoices.length === 0 ? (
-          <div className="p-10 text-center text-sm text-[#52525B]">
-            No encrypted invoices yet. Create your first gasless invoice above.
+        ) : filteredInvoices.length === 0 ? (
+          <div className="rounded-2xl border border-[#E3EAE6] bg-white p-12 text-center">
+            <p className="font-display text-base font-bold text-[#0B0F0D]">
+              No invoices yet
+            </p>
+            <p className="mt-1.5 text-sm text-[#4B5E56]">
+              Create your first encrypted invoice to get started.
+            </p>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="mt-5 inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] bg-[#A8E6C1] px-5 text-xs font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90"
+            >
+              Create Invoice
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-[#E4E4E7] bg-[#FAFAFA] text-xs font-medium text-[#52525B]">
-                  <th className="px-6 py-3">Invoice</th>
-                  <th className="px-6 py-3">Status</th>
-                  <th className="px-6 py-3 text-right">Amount</th>
-                  <th className="px-6 py-3 text-right">Accrued Yield</th>
-                  <th className="px-6 py-3">Commitment Hash</th>
-                  <th className="px-6 py-3 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E4E4E7]">
-                {invoices.map((item) => {
-                  const status = item.onChain ? item.onChain.status : null;
-                  const payHref = item.localKey
-                    ? `/pay/${item.stored.invoiceId}#key=${item.localKey}`
-                    : `/pay/${item.stored.invoiceId}`;
+          <div className="overflow-hidden rounded-2xl border border-[#E3EAE6] bg-white">
+            {/* Desktop Table */}
+            <div className="hidden sm:block">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-[#E3EAE6] text-xs font-medium text-[#4B5E56]">
+                    <th className="px-6 py-3.5">Invoice</th>
+                    <th className="px-6 py-3.5">Client</th>
+                    <th className="px-6 py-3.5 text-right">Amount</th>
+                    <th className="px-6 py-3.5 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E3EAE6]">
+                  {filteredInvoices.map((item) => {
+                    const status = item.onChain ? item.onChain.status : null;
+                    const payHref = item.localKey
+                      ? `/pay/${item.stored.invoiceId}#key=${item.localKey}`
+                      : `/pay/${item.stored.invoiceId}`;
+                    const displayTitle =
+                      item.decrypted?.title ??
+                      `Encrypted invoice #${item.stored.invoiceId}`;
+                    const displayClient = item.decrypted?.clientLabel ?? "Private";
 
-                  return (
-                    <tr
-                      key={item.stored.invoiceId}
-                      className="transition-colors hover:bg-[#FAFAFA]"
-                    >
-                      <td className="font-mono-tabular px-6 py-3.5 text-xs font-semibold text-[#09090B]">
-                        #{item.stored.invoiceId}
-                      </td>
-                      <td className="px-6 py-3.5">
-                        <span
-                          className={`font-mono-tabular inline-flex rounded border px-2 py-0.5 text-xs font-medium ${statusBadgeClass(
-                            status
-                          )}`}
-                        >
-                          {status !== null ? statusLabel(status) : "Indexing"}
-                        </span>
-                      </td>
-                      <td className="font-mono-tabular px-6 py-3.5 text-right text-xs font-medium text-[#09090B]">
+                    return (
+                      <tr
+                        key={item.stored.invoiceId}
+                        onClick={() => router.push(payHref)}
+                        className="cursor-pointer transition-colors hover:bg-[#F8FAF9]"
+                      >
+                        <td className="px-6 py-4">
+                          <Link
+                            href={payHref}
+                            onClick={(e) => e.stopPropagation()}
+                            className="font-semibold text-[#0B0F0D] hover:underline"
+                          >
+                            {displayTitle}
+                          </Link>
+                          <p className="font-mono-tabular mt-0.5 text-xs text-[#6B7E76]">
+                            #{item.stored.invoiceId}
+                          </p>
+                        </td>
+                        <td className="px-6 py-4 text-[#4B5E56]">
+                          {displayClient}
+                        </td>
+                        <td className="font-mono-tabular px-6 py-4 text-right font-semibold text-[#0B0F0D]">
+                          {item.onChain
+                            ? `$${formatUsdc(item.onChain.amount)}`
+                            : "--"}
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          <span
+                            className={`inline-block rounded-lg border px-2.5 py-1 text-xs font-medium ${statusBadgeClass(
+                              status
+                            )}`}
+                          >
+                            {status !== null ? statusLabel(status) : "Indexing"}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile List */}
+            <div className="divide-y divide-[#E3EAE6] sm:hidden">
+              {filteredInvoices.map((item) => {
+                const status = item.onChain ? item.onChain.status : null;
+                const payHref = item.localKey
+                  ? `/pay/${item.stored.invoiceId}#key=${item.localKey}`
+                  : `/pay/${item.stored.invoiceId}`;
+                const displayTitle =
+                  item.decrypted?.title ?? `Invoice #${item.stored.invoiceId}`;
+                const displaySub = item.decrypted?.clientLabel
+                  ? `${item.decrypted.clientLabel} · #${item.stored.invoiceId}`
+                  : `#${item.stored.invoiceId}`;
+
+                return (
+                  <Link
+                    key={item.stored.invoiceId}
+                    href={payHref}
+                    className="block px-5 py-4 transition-colors hover:bg-[#F8FAF9]"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="truncate text-sm font-semibold text-[#0B0F0D]">
+                        {displayTitle}
+                      </p>
+                      <span
+                        className={`inline-block shrink-0 rounded-lg border px-2 py-0.5 text-xs font-medium ${statusBadgeClass(
+                          status
+                        )}`}
+                      >
+                        {status !== null ? statusLabel(status) : "Indexing"}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between text-xs">
+                      <span className="text-[#4B5E56]">{displaySub}</span>
+                      <span className="font-mono-tabular font-semibold text-[#0B0F0D]">
                         {item.onChain
                           ? `$${formatUsdc(item.onChain.amount)}`
                           : "--"}
-                      </td>
-                      <td className="font-mono-tabular px-6 py-3.5 text-right text-xs font-medium text-[#059669]">
-                        {item.accruedYield > BigInt(0)
-                          ? `+$${formatUsdc(item.accruedYield, 4)}`
-                          : "$0.00"}
-                      </td>
-                      <td className="font-mono-tabular px-6 py-3.5 text-xs text-[#52525B]">
-                        {truncateAddress(item.stored.metadataHashHex, 8, 6)}
-                      </td>
-                      <td className="px-6 py-3.5 text-right">
-                        <Link
-                          href={payHref}
-                          className="inline-flex items-center gap-1 rounded border border-[#E4E4E7] bg-white px-2.5 py-1 text-xs font-medium text-[#09090B] hover:bg-[#FAFAFA]"
-                        >
-                          Open Checkout
-                        </Link>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </span>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
           </div>
         )}
       </section>
+
+      {/* Create Encrypted Invoice Modal / Mobile Sheet */}
+      {isModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-invoice-title"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#0B0F0D]/55 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+        >
+          <div className="max-h-[92dvh] w-full max-w-[480px] overflow-y-auto rounded-t-2xl border border-[#E3EAE6] bg-white p-6 shadow-2xl sm:rounded-2xl sm:p-8">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2
+                  id="create-invoice-title"
+                  className="font-display text-[22px] font-bold tracking-[-0.02em] text-[#0B0F0D]"
+                >
+                  {createdLink
+                    ? `Invoice #${createdLink.invoiceId} ready`
+                    : "New encrypted invoice"}
+                </h2>
+                <p className="mt-1 text-sm text-[#4B5E56]">
+                  {createdLink
+                    ? "Share this full link with your client."
+                    : "Encrypted locally before leaving your browser."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                aria-label="Close modal"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#4B5E56] hover:bg-[#F1F5F3] hover:text-[#0B0F0D]"
+              >
+                <X className="h-4.5 w-4.5" />
+              </button>
+            </div>
+
+            {!createdLink ? (
+              <form
+                onSubmit={(e) => void handleCreateInvoice(e)}
+                className="mt-6 space-y-4"
+              >
+                <div>
+                  <label
+                    htmlFor="modal-invoice-title"
+                    className="block text-sm font-medium text-[#0B0F0D]"
+                  >
+                    Title
+                  </label>
+                  <input
+                    id="modal-invoice-title"
+                    type="text"
+                    required
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Brand identity, phase 2"
+                    className="mt-1.5 h-11 w-full rounded-[10px] border border-[#DCE5DF] bg-[#F8FAF9] px-3.5 text-sm text-[#0B0F0D] placeholder:text-[#8A9B93] focus:border-[#1F3D33] focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="modal-invoice-amount"
+                      className="block text-sm font-medium text-[#0B0F0D]"
+                    >
+                      Amount (USDC)
+                    </label>
+                    <input
+                      id="modal-invoice-amount"
+                      type="text"
+                      inputMode="decimal"
+                      required
+                      value={amountInput}
+                      onChange={(e) => setAmountInput(e.target.value)}
+                      placeholder="1,250.00"
+                      className="font-mono-tabular mt-1.5 h-11 w-full rounded-[10px] border border-[#DCE5DF] bg-[#F8FAF9] px-3.5 text-sm text-[#0B0F0D] placeholder:text-[#8A9B93] focus:border-[#1F3D33] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="modal-invoice-client"
+                      className="block text-sm font-medium text-[#0B0F0D]"
+                    >
+                      Client (optional)
+                    </label>
+                    <input
+                      id="modal-invoice-client"
+                      type="text"
+                      value={clientLabel}
+                      onChange={(e) => setClientLabel(e.target.value)}
+                      placeholder="Northwind Studio"
+                      className="mt-1.5 h-11 w-full rounded-[10px] border border-[#DCE5DF] bg-[#F8FAF9] px-3.5 text-sm text-[#0B0F0D] placeholder:text-[#8A9B93] focus:border-[#1F3D33] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="modal-invoice-description"
+                    className="block text-sm font-medium text-[#0B0F0D]"
+                  >
+                    Scope
+                  </label>
+                  <textarea
+                    id="modal-invoice-description"
+                    rows={3}
+                    required
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Deliverables and acceptance criteria."
+                    className="mt-1.5 w-full rounded-[10px] border border-[#DCE5DF] bg-[#F8FAF9] px-3.5 py-2.5 text-sm text-[#0B0F0D] placeholder:text-[#8A9B93] focus:border-[#1F3D33] focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsModalOpen(false)}
+                    className="inline-flex h-11 flex-1 items-center justify-center rounded-[10px] border border-[#DCE5DF] bg-white px-4 text-sm font-medium text-[#0B0F0D] hover:bg-[#F1F5F3]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isCreating}
+                    className="inline-flex h-11 flex-[1.5] items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-5 text-sm font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    {isCreating && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {isCreating ? "Creating..." : "Create Invoice"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="mt-6 space-y-4">
+                <code className="font-mono-tabular block break-all rounded-xl border border-[#BFE6CE] bg-[#E8F7EE] p-3.5 text-xs text-[#1F3D33]">
+                  {createdLink.paymentUrl}
+                </code>
+
+                <div className="flex flex-col gap-2.5 sm:flex-row">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyLink()}
+                    className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-4 text-sm font-semibold text-[#0B0F0D]"
+                  >
+                    {copied ? (
+                      <Check className="h-4 w-4" />
+                    ) : (
+                      <Copy className="h-4 w-4" />
+                    )}
+                    {copied ? "Copied" : "Copy link"}
+                  </button>
+                  <Link
+                    href={`/pay/${createdLink.invoiceId}#key=${
+                      readLocalKeys()[createdLink.invoiceId] ?? ""
+                    }`}
+                    onClick={() => setIsModalOpen(false)}
+                    className="inline-flex h-11 flex-1 items-center justify-center rounded-[10px] border border-[#DCE5DF] bg-white px-4 text-sm font-medium text-[#0B0F0D] hover:bg-[#F1F5F3]"
+                  >
+                    Open checkout
+                  </Link>
+                </div>
+
+                <div className="flex items-center justify-between pt-2 text-xs text-[#4B5E56]">
+                  <span>Key never reaches our server.</span>
+                  <a
+                    href={stellarExpertTxUrl(createdLink.txHash)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-mono-tabular inline-flex items-center gap-1 font-medium text-[#1F3D33] hover:underline"
+                  >
+                    On-chain TX
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex items-center justify-center gap-2 py-20 text-sm text-[#4B5E56]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#1F3D33]" />
+          Loading dashboard...
+        </div>
+      }
+    >
+      <DashboardContent />
+    </Suspense>
   );
 }

@@ -2,21 +2,20 @@
 
 import type { ReactNode } from "react";
 import { usePathname } from "next/navigation";
-import { Navbar } from "@/components/Navbar";
+import { AppChrome } from "@/components/Navbar";
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
 
+  // Keep landing page (/) completely untouched in its Obsidian marketing shell.
   if (pathname === "/") {
-    return <div className="min-h-full bg-[#0B0F0D] text-[#F8FAF9]">{children}</div>;
+    return (
+      <div className="min-h-dvh bg-[#0B0F0D] text-[#F8FAF9]">{children}</div>
+    );
   }
 
-  return (
-    <div className="min-h-full flex flex-col bg-[#F8FAF9] text-[#0B0F0D]">
-      <Navbar />
-      <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-10">
-        {children}
-      </main>
-    </div>
-  );
+  // Focused Stripe Checkout layout on /pay/[id] (no freelancer sidebar).
+  const isCheckout = pathname.startsWith("/pay/");
+
+  return <AppChrome focusedCheckout={isCheckout}>{children}</AppChrome>;
 }
