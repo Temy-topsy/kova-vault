@@ -6,6 +6,8 @@ use yield_vault::{YieldVaultContract, YieldVaultContractClient};
 
 const ONE_YEAR_SECS: u64 = 31_536_000;
 const THIRTY_DAYS_SECS: u64 = 30 * 86_400;
+const SEVEN_DAYS_SECS: u64 = 7 * 86_400;
+const THREE_DAYS_SECS: u64 = 3 * 86_400;
 const USDC_SCALE: i128 = 10_000_000; // 7 decimals (Stellar standard)
 
 struct TestContext<'a> {
@@ -60,7 +62,7 @@ fn setup_env(env: &Env) -> TestContext<'_> {
     }
 }
 
-fn sample_metadata_hash(env: &Env, byte: u8) -> BytesN<32> {
+fn sample_hash(env: &Env, byte: u8) -> BytesN<32> {
     BytesN::from_array(env, &[byte; 32])
 }
 
@@ -75,11 +77,16 @@ fn test_happy_path_create_fund_accrue_and_release() {
     let principal = 1_000 * USDC_SCALE; // 1,000 USDC
     sac_client.mint(&ctx.client, &principal);
 
-    // 1. Freelancer creates confidential invoice with salted SHA-256 commitment.
-    let metadata_hash = sample_metadata_hash(&env, 0xAB);
-    let invoice_id =
-        ctx.escrow
-            .create_invoice(&ctx.freelancer, &ctx.token_id, &principal, &metadata_hash);
+    // 1. Freelancer creates confidential invoice with salted SHA-256 commitment and timelocks.
+    let metadata_hash = sample_hash(&env, 0xAB);
+    let invoice_id = ctx.escrow.create_invoice(
+        &ctx.freelancer,
+        &ctx.token_id,
+        &principal,
+        &metadata_hash,
+        &SEVEN_DAYS_SECS,
+        &THREE_DAYS_SECS,
+    );
     assert_eq!(invoice_id, 1);
 
     let created = ctx.escrow.get_invoice(&invoice_id);
@@ -87,6 +94,11 @@ fn test_happy_path_create_fund_accrue_and_release() {
     assert_eq!(created.amount, principal);
     assert_eq!(created.client, None);
     assert_eq!(created.metadata_hash, metadata_hash);
+    assert_eq!(created.delivery_hash, sample_hash(&env, 0x00));
+    assert_eq!(created.delivery_deadline_secs, SEVEN_DAYS_SECS);
+    assert_eq!(created.review_window_secs, THREE_DAYS_SECS);
+    assert_eq!(created.funded_at, 0);
+    assert_eq!(created.delivered_at, 0);
 
     // 2. Client funds escrow; principal is routed into the yield vault.
     ctx.escrow.fund_escrow(&ctx.client, &invoice_id);
@@ -95,6 +107,7 @@ fn test_happy_path_create_fund_accrue_and_release() {
     assert_eq!(funded.status, InvoiceStatus::Funded);
     assert_eq!(funded.client, Some(ctx.client.clone()));
     assert_eq!(funded.yield_shares, principal);
+    assert_eq!(funded.funded_at, 1_700_000_000);
     assert_eq!(token_client.balance(&ctx.client), 0);
     assert_eq!(token_client.balance(&ctx.escrow_id), 0);
 
@@ -126,6 +139,229 @@ fn test_happy_path_create_fund_accrue_and_release() {
 }
 
 #[test]
+fn test_submit_delivery_and_claim_auto_release() {
+    let env = Env::default();
+    let ctx = setup_env(&env);
+
+    let sac_client = StellarAssetClient::new(&env, &ctx.token_id);
+    let token_client = TokenClient::new(&env, &ctx.token_id);
+    let attacker = Address::generate(&env);
+
+    let principal = 1_000 * USDC_SCALE;
+    sac_client.mint(&ctx.client, &principal);
+
+    // Use a 1-year review window to verify exact yield split on auto-release.
+    let invoice_id = ctx.escrow.create_invoice(
+        &ctx.freelancer,
+        &ctx.token_id,
+        &principal,
+        &sample_hash(&env, 0x11),
+        &SEVEN_DAYS_SECS,
+        &ONE_YEAR_SECS,
+    );
+    ctx.escrow.fund_escrow(&ctx.client, &invoice_id);
+
+    // Auto-release cannot be called before delivery is submitted.
+    assert_eq!(
+        ctx.escrow
+            .try_claim_auto_release(&ctx.freelancer, &invoice_id),
+        Err(Ok(EscrowError::InvalidStatus))
+    );
+
+    // Non-freelancer cannot submit delivery.
+    let delivery_hash = sample_hash(&env, 0xD1);
+    assert_eq!(
+        ctx.escrow
+            .try_submit_delivery(&attacker, &invoice_id, &delivery_hash),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+    assert_eq!(
+        ctx.escrow
+            .try_submit_delivery(&ctx.client, &invoice_id, &delivery_hash),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+
+    // Freelancer submits cryptographic proof of delivery.
+    ctx.escrow
+        .submit_delivery(&ctx.freelancer, &invoice_id, &delivery_hash);
+
+    let delivered = ctx.escrow.get_invoice(&invoice_id);
+    assert_eq!(delivered.status, InvoiceStatus::Delivered);
+    assert_eq!(delivered.delivery_hash, delivery_hash);
+    assert_eq!(delivered.delivered_at, 1_700_000_000);
+
+    // Cannot submit delivery twice.
+    assert_eq!(
+        ctx.escrow
+            .try_submit_delivery(&ctx.freelancer, &invoice_id, &sample_hash(&env, 0xD2)),
+        Err(Ok(EscrowError::InvalidStatus))
+    );
+
+    // Auto-refund is blocked once delivery has been submitted.
+    assert_eq!(
+        ctx.escrow.try_claim_auto_refund(&ctx.client, &invoice_id),
+        Err(Ok(EscrowError::InvalidStatus))
+    );
+
+    // Advance ledger to 1 second before the review window expires -> must fail.
+    env.ledger().with_mut(|li| {
+        li.timestamp += ONE_YEAR_SECS - 1;
+    });
+    assert_eq!(
+        ctx.escrow
+            .try_claim_auto_release(&ctx.freelancer, &invoice_id),
+        Err(Ok(EscrowError::TimelockNotExpired))
+    );
+
+    // Advance final 1 second so timestamp == delivered_at + review_window_secs.
+    env.ledger().with_mut(|li| {
+        li.timestamp += 1;
+    });
+
+    // Non-freelancer cannot claim auto-release even after expiry.
+    assert_eq!(
+        ctx.escrow.try_claim_auto_release(&attacker, &invoice_id),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+    assert_eq!(
+        ctx.escrow.try_claim_auto_release(&ctx.client, &invoice_id),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+
+    // Freelancer claims auto-release and receives exact payout math.
+    ctx.escrow
+        .claim_auto_release(&ctx.freelancer, &invoice_id);
+
+    assert_eq!(token_client.balance(&ctx.treasury), 19 * USDC_SCALE);
+    assert_eq!(token_client.balance(&ctx.freelancer), 1_026 * USDC_SCALE);
+    assert_eq!(token_client.balance(&ctx.escrow_id), 0);
+
+    let released = ctx.escrow.get_invoice(&invoice_id);
+    assert_eq!(released.status, InvoiceStatus::Released);
+    assert_eq!(released.yield_shares, 0);
+}
+
+#[test]
+fn test_claim_auto_refund_when_freelancer_ghosts() {
+    let env = Env::default();
+    let ctx = setup_env(&env);
+
+    let sac_client = StellarAssetClient::new(&env, &ctx.token_id);
+    let token_client = TokenClient::new(&env, &ctx.token_id);
+    let attacker = Address::generate(&env);
+
+    let principal = 600 * USDC_SCALE;
+    sac_client.mint(&ctx.client, &principal);
+
+    let invoice_id = ctx.escrow.create_invoice(
+        &ctx.freelancer,
+        &ctx.token_id,
+        &principal,
+        &sample_hash(&env, 0x22),
+        &SEVEN_DAYS_SECS,
+        &THREE_DAYS_SECS,
+    );
+    ctx.escrow.fund_escrow(&ctx.client, &invoice_id);
+
+    // 1 second before deadline -> fails with TimelockNotExpired.
+    env.ledger().with_mut(|li| {
+        li.timestamp += SEVEN_DAYS_SECS - 1;
+    });
+    assert_eq!(
+        ctx.escrow.try_claim_auto_refund(&ctx.client, &invoice_id),
+        Err(Ok(EscrowError::TimelockNotExpired))
+    );
+
+    // Advance past deadline.
+    env.ledger().with_mut(|li| {
+        li.timestamp += 1;
+    });
+
+    // Only the funding client can claim the auto-refund.
+    assert_eq!(
+        ctx.escrow.try_claim_auto_refund(&attacker, &invoice_id),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+    assert_eq!(
+        ctx.escrow
+            .try_claim_auto_refund(&ctx.freelancer, &invoice_id),
+        Err(Ok(EscrowError::Unauthorized))
+    );
+
+    // Client claims 100% refund + accrued yield with zero platform fee.
+    ctx.escrow.claim_auto_refund(&ctx.client, &invoice_id);
+
+    let refunded = ctx.escrow.get_invoice(&invoice_id);
+    assert_eq!(refunded.status, InvoiceStatus::Refunded);
+    assert_eq!(refunded.yield_shares, 0);
+
+    assert!(token_client.balance(&ctx.client) > principal);
+    assert_eq!(token_client.balance(&ctx.treasury), 0);
+    assert_eq!(token_client.balance(&ctx.freelancer), 0);
+    assert_eq!(token_client.balance(&ctx.escrow_id), 0);
+}
+
+#[test]
+fn test_dispute_on_delivered_invoice_freezes_auto_release() {
+    let env = Env::default();
+    let ctx = setup_env(&env);
+
+    let sac_client = StellarAssetClient::new(&env, &ctx.token_id);
+    let token_client = TokenClient::new(&env, &ctx.token_id);
+
+    let principal = 800 * USDC_SCALE;
+    sac_client.mint(&ctx.client, &principal);
+
+    let invoice_id = ctx.escrow.create_invoice(
+        &ctx.freelancer,
+        &ctx.token_id,
+        &principal,
+        &sample_hash(&env, 0x33),
+        &SEVEN_DAYS_SECS,
+        &THREE_DAYS_SECS,
+    );
+    ctx.escrow.fund_escrow(&ctx.client, &invoice_id);
+    ctx.escrow
+        .submit_delivery(&ctx.freelancer, &invoice_id, &sample_hash(&env, 0x44));
+
+    assert_eq!(
+        ctx.escrow.get_invoice(&invoice_id).status,
+        InvoiceStatus::Delivered
+    );
+
+    // Client raises dispute during the review window.
+    ctx.escrow.raise_dispute(&ctx.client, &invoice_id);
+    assert_eq!(
+        ctx.escrow.get_invoice(&invoice_id).status,
+        InvoiceStatus::Disputed
+    );
+
+    // Even after the review window expires, auto-release and approve_release are blocked.
+    env.ledger().with_mut(|li| {
+        li.timestamp += THREE_DAYS_SECS + 100;
+    });
+    assert_eq!(
+        ctx.escrow
+            .try_claim_auto_release(&ctx.freelancer, &invoice_id),
+        Err(Ok(EscrowError::InvalidStatus))
+    );
+    assert_eq!(
+        ctx.escrow.try_approve_release(&ctx.client, &invoice_id),
+        Err(Ok(EscrowError::InvalidStatus))
+    );
+
+    // Arbiter resolves dispute with refund to client.
+    ctx.escrow
+        .resolve_dispute(&ctx.admin, &invoice_id, &false);
+    assert_eq!(
+        ctx.escrow.get_invoice(&invoice_id).status,
+        InvoiceStatus::Refunded
+    );
+    assert!(token_client.balance(&ctx.client) > principal);
+    assert_eq!(token_client.balance(&ctx.treasury), 0);
+}
+
+#[test]
 fn test_dispute_path_refund_to_client() {
     let env = Env::default();
     let ctx = setup_env(&env);
@@ -140,7 +376,9 @@ fn test_dispute_path_refund_to_client() {
         &ctx.freelancer,
         &ctx.token_id,
         &principal,
-        &sample_metadata_hash(&env, 0xCD),
+        &sample_hash(&env, 0xCD),
+        &SEVEN_DAYS_SECS,
+        &THREE_DAYS_SECS,
     );
     ctx.escrow.fund_escrow(&ctx.client, &invoice_id);
 
@@ -191,7 +429,9 @@ fn test_dispute_path_release_to_freelancer() {
         &ctx.freelancer,
         &ctx.token_id,
         &principal,
-        &sample_metadata_hash(&env, 0xEF),
+        &sample_hash(&env, 0xEF),
+        &SEVEN_DAYS_SECS,
+        &THREE_DAYS_SECS,
     );
     ctx.escrow.fund_escrow(&ctx.client, &invoice_id);
 
@@ -234,7 +474,9 @@ fn test_security_checks_and_access_control() {
             &ctx.freelancer,
             &ctx.token_id,
             &0,
-            &sample_metadata_hash(&env, 0x01),
+            &sample_hash(&env, 0x01),
+            &SEVEN_DAYS_SECS,
+            &THREE_DAYS_SECS,
         ),
         Err(Ok(EscrowError::InvalidAmount))
     );
@@ -243,9 +485,35 @@ fn test_security_checks_and_access_control() {
             &ctx.freelancer,
             &ctx.token_id,
             &-500,
-            &sample_metadata_hash(&env, 0x02),
+            &sample_hash(&env, 0x02),
+            &SEVEN_DAYS_SECS,
+            &THREE_DAYS_SECS,
         ),
         Err(Ok(EscrowError::InvalidAmount))
+    );
+
+    // 3. Reject zero timelock durations.
+    assert_eq!(
+        ctx.escrow.try_create_invoice(
+            &ctx.freelancer,
+            &ctx.token_id,
+            &(100 * USDC_SCALE),
+            &sample_hash(&env, 0x04),
+            &0,
+            &THREE_DAYS_SECS,
+        ),
+        Err(Ok(EscrowError::InvalidDuration))
+    );
+    assert_eq!(
+        ctx.escrow.try_create_invoice(
+            &ctx.freelancer,
+            &ctx.token_id,
+            &(100 * USDC_SCALE),
+            &sample_hash(&env, 0x05),
+            &SEVEN_DAYS_SECS,
+            &0,
+        ),
+        Err(Ok(EscrowError::InvalidDuration))
     );
 
     // Create and fund a valid invoice.
@@ -257,17 +525,19 @@ fn test_security_checks_and_access_control() {
         &ctx.freelancer,
         &ctx.token_id,
         &principal,
-        &sample_metadata_hash(&env, 0x03),
+        &sample_hash(&env, 0x03),
+        &SEVEN_DAYS_SECS,
+        &THREE_DAYS_SECS,
     );
     ctx.escrow.fund_escrow(&ctx.client, &invoice_id);
 
-    // 3. Reject double funding.
+    // 4. Reject double funding.
     assert_eq!(
         ctx.escrow.try_fund_escrow(&attacker, &invoice_id),
         Err(Ok(EscrowError::InvalidStatus))
     );
 
-    // 4. Reject unauthorized approve_release (attacker and freelancer).
+    // 5. Reject unauthorized approve_release (attacker and freelancer).
     assert_eq!(
         ctx.escrow.try_approve_release(&attacker, &invoice_id),
         Err(Ok(EscrowError::Unauthorized))
@@ -278,7 +548,7 @@ fn test_security_checks_and_access_control() {
         Err(Ok(EscrowError::Unauthorized))
     );
 
-    // 5. Reject unauthorized raise_dispute by third party.
+    // 6. Reject unauthorized raise_dispute by third party.
     assert_eq!(
         ctx.escrow.try_raise_dispute(&attacker, &invoice_id),
         Err(Ok(EscrowError::Unauthorized))

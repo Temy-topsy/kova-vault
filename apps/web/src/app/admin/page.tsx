@@ -7,6 +7,7 @@ import { useWallet } from "@/components/WalletProvider";
 import {
   ADMIN_PUBLIC_KEY,
   InvoiceStatus,
+  ZERO_HASH_HEX,
   bytesToHex,
   createEscrowClient,
   fetchOnChainInvoice,
@@ -251,6 +252,11 @@ export default function AdminArbiterPage() {
                     <p className="font-mono-tabular mt-0.5 text-xs text-[#6B7E76]">
                       Hash {truncateAddress(bytesToHex(item.onChain.metadata_hash), 5, 4)}
                     </p>
+                    {bytesToHex(item.onChain.delivery_hash) !== ZERO_HASH_HEX && (
+                      <p className="font-mono-tabular mt-0.5 text-xs text-[#0369A1]">
+                        Delivery {truncateAddress(bytesToHex(item.onChain.delivery_hash), 5, 4)}
+                      </p>
+                    )}
                   </div>
 
                   <div>

@@ -54,14 +54,35 @@ interface CreatedLinkState {
   txHash: string;
 }
 
-type StatusFilter = "All" | "Pending" | "Funded" | "Disputed" | "Released";
+type StatusFilter =
+  | "All"
+  | "Pending"
+  | "Funded"
+  | "Delivered"
+  | "Disputed"
+  | "Released";
 
 const FILTER_OPTIONS: readonly StatusFilter[] = [
   "All",
   "Pending",
   "Funded",
+  "Delivered",
   "Disputed",
   "Released",
+];
+
+const DELIVERY_DEADLINE_OPTIONS: readonly { label: string; secs: string }[] = [
+  { label: "7 Days", secs: String(7 * 86_400) },
+  { label: "14 Days", secs: String(14 * 86_400) },
+  { label: "30 Days", secs: String(30 * 86_400) },
+  { label: "2 Minutes (Testnet Demo)", secs: "120" },
+];
+
+const REVIEW_WINDOW_OPTIONS: readonly { label: string; secs: string }[] = [
+  { label: "3 Days", secs: String(3 * 86_400) },
+  { label: "7 Days", secs: String(7 * 86_400) },
+  { label: "14 Days", secs: String(14 * 86_400) },
+  { label: "2 Minutes (Testnet Demo)", secs: "120" },
 ];
 
 const LOCAL_KEYS_STORAGE = "kovavault_invoice_keys";
@@ -96,6 +117,8 @@ function statusBadgeClass(status: InvoiceStatus | null): string {
   switch (status) {
     case InvoiceStatus.Funded:
       return "bg-[#E8F7EE] border-[#BFE6CE] text-[#1F3D33]";
+    case InvoiceStatus.Delivered:
+      return "bg-[#E0F2FE] border-[#BAE6FD] text-[#0369A1]";
     case InvoiceStatus.Released:
       return "bg-[#1F3D33] border-[#1F3D33] text-[#F8FAF9]";
     case InvoiceStatus.Disputed:
@@ -127,6 +150,10 @@ function DashboardContent() {
   const [description, setDescription] = useState("");
   const [clientLabel, setClientLabel] = useState("");
   const [amountInput, setAmountInput] = useState("250.00");
+  const [deliveryDeadlineSecs, setDeliveryDeadlineSecs] = useState(
+    String(7 * 86_400)
+  );
+  const [reviewWindowSecs, setReviewWindowSecs] = useState(String(3 * 86_400));
   const [isCreating, setIsCreating] = useState(false);
   const [createdLink, setCreatedLink] = useState<CreatedLinkState | null>(null);
   const [copied, setCopied] = useState(false);
@@ -168,7 +195,8 @@ function DashboardContent() {
             onChain = await fetchOnChainInvoice(BigInt(stored.invoiceId));
             if (
               onChain &&
-              onChain.status === InvoiceStatus.Funded &&
+              (onChain.status === InvoiceStatus.Funded ||
+                onChain.status === InvoiceStatus.Delivered) &&
               onChain.yield_shares > BigInt(0)
             ) {
               const withdrawable = await fetchPreviewWithdraw(
@@ -274,6 +302,8 @@ function DashboardContent() {
         token: TEST_USDC_CONTRACT_ID,
         amount: amountStroops,
         metadata_hash: encrypted.metadataHashBytes,
+        delivery_deadline_secs: BigInt(deliveryDeadlineSecs),
+        review_window_secs: BigInt(reviewWindowSecs),
       });
 
       if (assembled.result.isErr()) {
@@ -337,6 +367,8 @@ function DashboardContent() {
       setDescription("");
       setClientLabel("");
       setAmountInput("250.00");
+      setDeliveryDeadlineSecs(String(7 * 86_400));
+      setReviewWindowSecs(String(3 * 86_400));
 
       showToast({
         type: "success",
@@ -421,6 +453,7 @@ function DashboardContent() {
     if (
       item.onChain &&
       (item.onChain.status === InvoiceStatus.Funded ||
+        item.onChain.status === InvoiceStatus.Delivered ||
         item.onChain.status === InvoiceStatus.Disputed)
     ) {
       return sum + item.onChain.amount;
@@ -447,6 +480,7 @@ function DashboardContent() {
     (i) =>
       i.onChain &&
       (i.onChain.status === InvoiceStatus.Funded ||
+        i.onChain.status === InvoiceStatus.Delivered ||
         i.onChain.status === InvoiceStatus.Released)
   );
   const completedSteps =
@@ -850,6 +884,49 @@ function DashboardContent() {
                     placeholder="Deliverables and acceptance criteria."
                     className="mt-1.5 w-full rounded-[10px] border border-[#DCE5DF] bg-[#F8FAF9] px-3.5 py-2.5 text-sm text-[#0B0F0D] placeholder:text-[#8A9B93] focus:border-[#1F3D33] focus:bg-white focus:outline-none"
                   />
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="modal-delivery-deadline"
+                      className="block text-sm font-medium text-[#0B0F0D]"
+                    >
+                      Delivery Deadline
+                    </label>
+                    <select
+                      id="modal-delivery-deadline"
+                      value={deliveryDeadlineSecs}
+                      onChange={(e) => setDeliveryDeadlineSecs(e.target.value)}
+                      className="mt-1.5 h-11 w-full rounded-[10px] border border-[#DCE5DF] bg-[#F8FAF9] px-3 text-sm text-[#0B0F0D] focus:border-[#1F3D33] focus:bg-white focus:outline-none"
+                    >
+                      {DELIVERY_DEADLINE_OPTIONS.map((opt) => (
+                        <option key={opt.secs} value={opt.secs}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="modal-review-window"
+                      className="block text-sm font-medium text-[#0B0F0D]"
+                    >
+                      Review Window
+                    </label>
+                    <select
+                      id="modal-review-window"
+                      value={reviewWindowSecs}
+                      onChange={(e) => setReviewWindowSecs(e.target.value)}
+                      className="mt-1.5 h-11 w-full rounded-[10px] border border-[#DCE5DF] bg-[#F8FAF9] px-3 text-sm text-[#0B0F0D] focus:border-[#1F3D33] focus:bg-white focus:outline-none"
+                    >
+                      {REVIEW_WINDOW_OPTIONS.map((opt) => (
+                        <option key={opt.secs} value={opt.secs}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-3 pt-2">

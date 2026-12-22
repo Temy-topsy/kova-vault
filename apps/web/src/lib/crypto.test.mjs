@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import {
   buildPaymentUrl,
+  decryptDelivery,
   decryptInvoice,
+  encryptDelivery,
   encryptInvoice,
   extractKeyFromHash,
   verifyCommitmentHash,
+  verifyDeliveryHash,
 } from "./crypto.ts";
 
 async function runTests() {
@@ -161,7 +164,51 @@ async function runTests() {
   );
   assert.equal(extractKeyFromHash("#key=invalid!chars!here"), null, "invalid base64url chars must return null");
 
-  console.log("All crypto.ts tests passed (round-trip, 100x concurrent uniqueness, 64KB Unicode, URL parsing, IV/salt/ciphertext tamper, wrong key).");
+  // 7. Encrypted delivery proof round-trip, IV uniqueness, tamper, and wrong key.
+  const deliveryPayload = {
+    url: "https://github.com/kovavault/deliverable/releases/tag/v1.0",
+    notes: "Final Figma exports and production build attached.",
+    submittedAt: "2026-12-22T09:00:00.000Z",
+  };
+  const deliveryEnc1 = await encryptDelivery(deliveryPayload, encrypted.shareableKey);
+  const deliveryEnc2 = await encryptDelivery(deliveryPayload, encrypted.shareableKey);
+  assert.equal(deliveryEnc1.deliveryHashBytes.byteLength, 32, "deliveryHashBytes must be 32 bytes");
+  assert.equal(deliveryEnc1.blob.deliveryHash.length, 64, "deliveryHash must be 64 hex chars");
+  assert.notEqual(deliveryEnc1.blob.deliveryIv, deliveryEnc2.blob.deliveryIv, "delivery IV must be unique per encryption");
+  assert.notEqual(deliveryEnc1.blob.deliveryIv, encrypted.blob.iv, "delivery IV must differ from invoice IV");
+  assert.equal(
+    await verifyDeliveryHash(deliveryEnc1.blob, deliveryEnc1.blob.deliveryHash),
+    true,
+    "delivery hash must verify"
+  );
+  assert.deepEqual(
+    await decryptDelivery(deliveryEnc1.blob, encrypted.shareableKey),
+    deliveryPayload,
+    "decrypted delivery payload must match original"
+  );
+
+  const flippedDeliveryChar = deliveryEnc1.blob.deliveryCiphertext[0] === "A" ? "B" : "A";
+  const tamperedDelivery = {
+    ...deliveryEnc1.blob,
+    deliveryCiphertext: flippedDeliveryChar + deliveryEnc1.blob.deliveryCiphertext.slice(1),
+  };
+  assert.equal(
+    await verifyDeliveryHash(tamperedDelivery, deliveryEnc1.blob.deliveryHash),
+    false,
+    "tampered delivery ciphertext must fail hash verification"
+  );
+  await assert.rejects(
+    () => decryptDelivery(tamperedDelivery, encrypted.shareableKey),
+    /Failed to decrypt delivery/,
+    "tampered delivery ciphertext must be rejected"
+  );
+  await assert.rejects(
+    () => decryptDelivery(deliveryEnc1.blob, other.shareableKey),
+    /Failed to decrypt delivery/,
+    "wrong key must be rejected for delivery decryption"
+  );
+
+  console.log("All crypto.ts tests passed (round-trip, 100x concurrent uniqueness, 64KB Unicode, URL parsing, IV/salt/ciphertext tamper, wrong key, encrypted delivery proof).");
 }
 
 runTests().catch((err) => {

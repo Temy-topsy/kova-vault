@@ -8,6 +8,7 @@ pub enum InvoiceStatus {
     Disputed = 2,
     Released = 3,
     Refunded = 4,
+    Delivered = 5,
 }
 
 #[contracttype]
@@ -20,9 +21,13 @@ pub struct Invoice {
     pub amount: i128,
     pub yield_shares: i128,
     pub metadata_hash: BytesN<32>,
+    pub delivery_hash: BytesN<32>,
     pub status: InvoiceStatus,
     pub created_at: u64,
     pub funded_at: u64,
+    pub delivered_at: u64,
+    pub delivery_deadline_secs: u64,
+    pub review_window_secs: u64,
 }
 
 #[contracttype]

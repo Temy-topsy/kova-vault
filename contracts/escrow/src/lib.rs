@@ -66,19 +66,26 @@ impl EscrowContract {
         Ok(())
     }
 
-    /// Creates a new dollar invoice committing to an off-chain AES-GCM encrypted payload hash.
+    /// Creates a new dollar invoice committing to an off-chain AES-GCM encrypted payload hash
+    /// and symmetric anti-griefing timelock durations.
     pub fn create_invoice(
         env: Env,
         freelancer: Address,
         token: Address,
         amount: i128,
         metadata_hash: BytesN<32>,
+        delivery_deadline_secs: u64,
+        review_window_secs: u64,
     ) -> Result<u64, EscrowError> {
         let _ = storage::get_config(&env)?;
         freelancer.require_auth();
 
         if amount <= 0 {
             return Err(EscrowError::InvalidAmount);
+        }
+
+        if delivery_deadline_secs == 0 || review_window_secs == 0 {
+            return Err(EscrowError::InvalidDuration);
         }
 
         let invoice_id = storage::next_invoice_id(&env)?;
@@ -90,13 +97,26 @@ impl EscrowContract {
             amount,
             yield_shares: 0,
             metadata_hash: metadata_hash.clone(),
+            delivery_hash: BytesN::from_array(&env, &[0u8; 32]),
             status: InvoiceStatus::Created,
             created_at: env.ledger().timestamp(),
             funded_at: 0,
+            delivered_at: 0,
+            delivery_deadline_secs,
+            review_window_secs,
         };
 
         storage::set_invoice(&env, &invoice);
-        events::emit_created(&env, invoice_id, freelancer, token, amount, metadata_hash);
+        events::emit_created(
+            &env,
+            invoice_id,
+            freelancer,
+            token,
+            amount,
+            metadata_hash,
+            delivery_deadline_secs,
+            review_window_secs,
+        );
 
         Ok(invoice_id)
     }
@@ -148,14 +168,108 @@ impl EscrowContract {
         Ok(())
     }
 
+    /// Records cryptographic proof of delivery for a funded invoice and starts the client review window.
+    pub fn submit_delivery(
+        env: Env,
+        freelancer: Address,
+        invoice_id: u64,
+        delivery_hash: BytesN<32>,
+    ) -> Result<(), EscrowError> {
+        freelancer.require_auth();
+
+        let _ = storage::get_config(&env)?;
+        let mut invoice = storage::get_invoice(&env, invoice_id)?;
+
+        if freelancer != invoice.freelancer {
+            return Err(EscrowError::Unauthorized);
+        }
+
+        if invoice.status != InvoiceStatus::Funded {
+            return Err(EscrowError::InvalidStatus);
+        }
+
+        let delivered_at = env.ledger().timestamp();
+        invoice.delivery_hash = delivery_hash.clone();
+        invoice.delivered_at = delivered_at;
+        invoice.status = InvoiceStatus::Delivered;
+
+        storage::set_invoice(&env, &invoice);
+        events::emit_delivered(&env, invoice_id, freelancer, delivery_hash, delivered_at);
+
+        Ok(())
+    }
+
+    /// Allows the freelancer to claim payout after the client review window expires without dispute.
+    pub fn claim_auto_release(
+        env: Env,
+        freelancer: Address,
+        invoice_id: u64,
+    ) -> Result<(), EscrowError> {
+        freelancer.require_auth();
+
+        let config = storage::get_config(&env)?;
+        let mut invoice = storage::get_invoice(&env, invoice_id)?;
+
+        if freelancer != invoice.freelancer {
+            return Err(EscrowError::Unauthorized);
+        }
+
+        if invoice.status != InvoiceStatus::Delivered {
+            return Err(EscrowError::InvalidStatus);
+        }
+
+        let release_at = invoice
+            .delivered_at
+            .checked_add(invoice.review_window_secs)
+            .ok_or(EscrowError::Overflow)?;
+        if env.ledger().timestamp() < release_at {
+            return Err(EscrowError::TimelockNotExpired);
+        }
+
+        release_invoice_funds(&env, &config, &mut invoice)
+    }
+
+    /// Allows the client to reclaim 100% of principal plus accrued yield if the freelancer misses
+    /// the delivery deadline without submitting proof of delivery.
+    pub fn claim_auto_refund(
+        env: Env,
+        client: Address,
+        invoice_id: u64,
+    ) -> Result<(), EscrowError> {
+        client.require_auth();
+
+        let config = storage::get_config(&env)?;
+        let mut invoice = storage::get_invoice(&env, invoice_id)?;
+
+        let stored_client = invoice.client.as_ref().ok_or(EscrowError::Unauthorized)?;
+        if *stored_client != client {
+            return Err(EscrowError::Unauthorized);
+        }
+
+        if invoice.status != InvoiceStatus::Funded {
+            return Err(EscrowError::InvalidStatus);
+        }
+
+        let refund_at = invoice
+            .funded_at
+            .checked_add(invoice.delivery_deadline_secs)
+            .ok_or(EscrowError::Overflow)?;
+        if env.ledger().timestamp() < refund_at {
+            return Err(EscrowError::TimelockNotExpired);
+        }
+
+        refund_invoice_funds(&env, &config, &mut invoice)
+    }
+
     /// Approves delivery, withdraws principal plus yield, splits fees, and pays the freelancer.
+    /// Callable while the invoice is Funded or Delivered.
     pub fn approve_release(env: Env, client: Address, invoice_id: u64) -> Result<(), EscrowError> {
         client.require_auth();
 
         let config = storage::get_config(&env)?;
         let mut invoice = storage::get_invoice(&env, invoice_id)?;
 
-        if invoice.status != InvoiceStatus::Funded {
+        if invoice.status != InvoiceStatus::Funded && invoice.status != InvoiceStatus::Delivered {
             return Err(EscrowError::InvalidStatus);
         }
 
@@ -167,14 +281,14 @@ impl EscrowContract {
         release_invoice_funds(&env, &config, &mut invoice)
     }
 
-    /// Freezes a funded escrow in a disputed state. Callable only by the freelancer or client.
+    /// Freezes a funded or delivered escrow in a disputed state. Callable only by the freelancer or client.
     pub fn raise_dispute(env: Env, caller: Address, invoice_id: u64) -> Result<(), EscrowError> {
         caller.require_auth();
 
         let _ = storage::get_config(&env)?;
         let mut invoice = storage::get_invoice(&env, invoice_id)?;
 
-        if invoice.status != InvoiceStatus::Funded {
+        if invoice.status != InvoiceStatus::Funded && invoice.status != InvoiceStatus::Delivered {
             return Err(EscrowError::InvalidStatus);
         }
 
@@ -213,22 +327,7 @@ impl EscrowContract {
         if release_to_freelancer {
             release_invoice_funds(&env, &config, &mut invoice)
         } else {
-            let client = invoice.client.clone().ok_or(EscrowError::Unauthorized)?;
-            let escrow_address = env.current_contract_address();
-            let vault_client = YieldVaultClient::new(&env, &config.yield_vault);
-            let total_withdrawn = vault_client.withdraw(&escrow_address, &invoice.yield_shares);
-
-            if total_withdrawn > 0 {
-                let token_client = token::Client::new(&env, &invoice.token);
-                token_client.transfer(&escrow_address, &client, &total_withdrawn);
-            }
-
-            invoice.status = InvoiceStatus::Refunded;
-            invoice.yield_shares = 0;
-            storage::set_invoice(&env, &invoice);
-            events::emit_refunded(&env, invoice_id, client, total_withdrawn);
-
-            Ok(())
+            refund_invoice_funds(&env, &config, &mut invoice)
         }
     }
 
@@ -278,6 +377,29 @@ fn release_invoice_funds(
         treasury_payout,
         yield_earned,
     );
+
+    Ok(())
+}
+
+fn refund_invoice_funds(
+    env: &Env,
+    config: &Config,
+    invoice: &mut Invoice,
+) -> Result<(), EscrowError> {
+    let client = invoice.client.clone().ok_or(EscrowError::Unauthorized)?;
+    let escrow_address = env.current_contract_address();
+    let vault_client = YieldVaultClient::new(env, &config.yield_vault);
+    let total_withdrawn = vault_client.withdraw(&escrow_address, &invoice.yield_shares);
+
+    if total_withdrawn > 0 {
+        let token_client = token::Client::new(env, &invoice.token);
+        token_client.transfer(&escrow_address, &client, &total_withdrawn);
+    }
+
+    invoice.status = InvoiceStatus::Refunded;
+    invoice.yield_shares = 0;
+    storage::set_invoice(env, invoice);
+    events::emit_refunded(env, invoice.id, client, total_withdrawn);
 
     Ok(())
 }

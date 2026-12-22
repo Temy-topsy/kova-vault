@@ -1,6 +1,4 @@
-import {Address} from '@stellar/stellar-sdk';
-
-    /**
+/**
  * Struct: Config
  */
 export interface Config {
@@ -18,10 +16,14 @@ export interface Invoice {
   amount: bigint;
   client: string | null;
   created_at: bigint;
+  delivered_at: bigint;
+  delivery_deadline_secs: bigint;
+  delivery_hash: Uint8Array;
   freelancer: string;
   funded_at: bigint;
   id: bigint;
   metadata_hash: Uint8Array;
+  review_window_secs: bigint;
   status: InvoiceStatus;
   token: string;
   yield_shares: bigint;
@@ -50,22 +52,28 @@ export enum InvoiceStatus {
   /**
    * Enum Case: Refunded
    */
-  Refunded = 4
+  Refunded = 4,
+  /**
+   * Enum Case: Delivered
+   */
+  Delivered = 5,
 }
 
 /**
  * Error Enum: EscrowError
  */
 export const EscrowError = {
-  1 : { message: "AlreadyInitialized" },
-  2 : { message: "NotInitialized" },
-  3 : { message: "InvoiceNotFound" },
-  4 : { message: "InvalidAmount" },
-  5 : { message: "InvalidStatus" },
-  6 : { message: "Unauthorized" },
-  7 : { message: "InvalidFeeBps" },
-  8 : { message: "Overflow" }
-}
+  1: { message: "AlreadyInitialized" },
+  2: { message: "NotInitialized" },
+  3: { message: "InvoiceNotFound" },
+  4: { message: "InvalidAmount" },
+  5: { message: "InvalidStatus" },
+  6: { message: "Unauthorized" },
+  7: { message: "InvalidFeeBps" },
+  8: { message: "Overflow" },
+  9: { message: "InvalidDuration" },
+  10: { message: "TimelockNotExpired" },
+};
 export type EscrowError = (typeof EscrowError)[keyof typeof EscrowError];
 
 /**
@@ -106,6 +114,21 @@ export interface InvoiceCreatedEventEvent {
     token?: string;
     amount?: bigint;
     metadata_hash?: Uint8Array;
+    delivery_deadline_secs?: bigint;
+    review_window_secs?: bigint;
+  };
+}
+
+/**
+ * Event: InvoiceDeliveredEvent
+ */
+export interface InvoiceDeliveredEventEvent {
+  name: "InvoiceDeliveredEvent";
+  data: {
+    invoice_id?: bigint;
+    freelancer?: string;
+    delivery_hash?: Uint8Array;
+    delivered_at?: bigint;
   };
 }
 
@@ -145,5 +168,12 @@ export interface InvoiceReleasedEventEvent {
     yield_earned?: bigint;
   };
 }
-    export type ContractEvent = EscrowInitEventEvent | InvoiceFundedEventEvent | InvoiceCreatedEventEvent | InvoiceDisputedEventEvent | InvoiceRefundedEventEvent | InvoiceReleasedEventEvent;
-    
+
+export type ContractEvent =
+  | EscrowInitEventEvent
+  | InvoiceFundedEventEvent
+  | InvoiceCreatedEventEvent
+  | InvoiceDeliveredEventEvent
+  | InvoiceDisputedEventEvent
+  | InvoiceRefundedEventEvent
+  | InvoiceReleasedEventEvent;

@@ -369,12 +369,75 @@ export function statusLabel(status: InvoiceStatus): string {
       return "Pending";
     case InvoiceStatus.Funded:
       return "Funded";
+    case InvoiceStatus.Delivered:
+      return "Delivered";
     case InvoiceStatus.Disputed:
       return "Disputed";
     case InvoiceStatus.Released:
       return "Released";
     case InvoiceStatus.Refunded:
       return "Refunded";
+  }
+}
+
+export const ZERO_HASH_HEX = "0".repeat(64);
+
+/**
+ * Formats a duration in seconds into a concise human-readable label (e.g. "7 Days", "2 Minutes").
+ */
+export function formatDuration(seconds: bigint | number): string {
+  const total = typeof seconds === "bigint" ? Number(seconds) : seconds;
+  if (!Number.isFinite(total) || total <= 0) {
+    return "0 Seconds";
+  }
+  if (total % 86_400 === 0) {
+    const days = total / 86_400;
+    return `${days} ${days === 1 ? "Day" : "Days"}`;
+  }
+  if (total % 3_600 === 0) {
+    const hours = total / 3_600;
+    return `${hours} ${hours === 1 ? "Hour" : "Hours"}`;
+  }
+  if (total % 60 === 0) {
+    const mins = total / 60;
+    return `${mins} ${mins === 1 ? "Minute" : "Minutes"}`;
+  }
+  return `${total} ${total === 1 ? "Second" : "Seconds"}`;
+}
+
+/**
+ * Formats remaining seconds as a compact live countdown (e.g. "01:42" or "6d 23:59:10").
+ */
+export function formatCountdown(remainingSecs: number): string {
+  const clamped = Math.max(0, Math.floor(remainingSecs));
+  const days = Math.floor(clamped / 86_400);
+  const hours = Math.floor((clamped % 86_400) / 3_600);
+  const mins = Math.floor((clamped % 3_600) / 60);
+  const secs = clamped % 60;
+
+  const mm = String(mins).padStart(2, "0");
+  const ss = String(secs).padStart(2, "0");
+
+  if (days > 0) {
+    const hh = String(hours).padStart(2, "0");
+    return `${days}d ${hh}:${mm}:${ss}`;
+  }
+  if (hours > 0) {
+    const hh = String(hours).padStart(2, "0");
+    return `${hh}:${mm}:${ss}`;
+  }
+  return `${mm}:${ss}`;
+}
+
+/**
+ * Validates that a deliverable URL uses http: or https: to prevent unsafe navigation targets.
+ */
+export function isSafeHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
   }
 }
 

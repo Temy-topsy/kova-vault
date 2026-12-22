@@ -6,26 +6,36 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Check,
+  Clock,
   ExternalLink,
   Loader2,
+  PackageCheck,
   RefreshCw,
 } from "lucide-react";
 import { useWallet } from "@/components/WalletProvider";
 import {
+  decryptDelivery,
   decryptInvoice,
+  encryptDelivery,
   extractKeyFromHash,
   verifyCommitmentHash,
+  verifyDeliveryHash,
+  type DeliveryPayload,
   type InvoicePayload,
 } from "@/lib/crypto";
 import {
   ESCROW_CONTRACT_ID,
   InvoiceStatus,
   YIELD_VAULT_CONTRACT_ID,
+  ZERO_HASH_HEX,
   bytesToHex,
   createEscrowClient,
   fetchOnChainInvoice,
   fetchPreviewWithdraw,
+  formatCountdown,
+  formatDuration,
   formatUsdc,
+  isSafeHttpUrl,
   statusLabel,
   stellarExpertContractUrl,
   stellarExpertTxUrl,
@@ -40,11 +50,20 @@ interface PayInvoiceClientProps {
 }
 
 type RecoveryKind = "missing_key" | "tampered" | "not_found" | null;
+type EscrowActionKind =
+  | "fund"
+  | "deliver"
+  | "release"
+  | "auto_release"
+  | "auto_refund"
+  | "dispute";
 
 function statusBadgeClass(status: InvoiceStatus | null): string {
   switch (status) {
     case InvoiceStatus.Funded:
       return "bg-[#E8F7EE] border-[#BFE6CE] text-[#1F3D33]";
+    case InvoiceStatus.Delivered:
+      return "bg-[#E0F2FE] border-[#BAE6FD] text-[#0369A1]";
     case InvoiceStatus.Released:
       return "bg-[#1F3D33] border-[#1F3D33] text-[#F8FAF9]";
     case InvoiceStatus.Disputed:
@@ -78,15 +97,28 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
   const [commitmentVerified, setCommitmentVerified] = useState<boolean | null>(
     null
   );
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [decryptedDelivery, setDecryptedDelivery] =
+    useState<DeliveryPayload | null>(null);
+  const [deliveryVerified, setDeliveryVerified] = useState<boolean | null>(
+    null
+  );
+
   const [recoveryKind, setRecoveryKind] = useState<RecoveryKind>(null);
   const [pastedLink, setPastedLink] = useState("");
   const [showPasteInput, setShowPasteInput] = useState(false);
 
+  const [deliveryUrl, setDeliveryUrl] = useState("");
+  const [deliveryNotes, setDeliveryNotes] = useState("");
+  const [nowSecs, setNowSecs] = useState<number>(() =>
+    Math.floor(Date.now() / 1000)
+  );
+
   const [accruedYield, setAccruedYield] = useState<bigint>(BigInt(0));
   const [isLoading, setIsLoading] = useState(true);
-  const [activeAction, setActiveAction] = useState<
-    "fund" | "release" | "dispute" | null
-  >(null);
+  const [activeAction, setActiveAction] = useState<EscrowActionKind | null>(
+    null
+  );
   const [lastTxHash, setLastTxHash] = useState<string | null>(null);
 
   const loadInvoiceData = useCallback(
@@ -118,7 +150,8 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
 
         if (
           onChain &&
-          onChain.status === InvoiceStatus.Funded &&
+          (onChain.status === InvoiceStatus.Funded ||
+            onChain.status === InvoiceStatus.Delivered) &&
           onChain.yield_shares > BigInt(0)
         ) {
           const withdrawable = await fetchPreviewWithdraw(onChain.yield_shares);
@@ -134,6 +167,8 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
         if (!stored) {
           setCommitmentVerified(null);
           setDecryptedPayload(null);
+          setDecryptedDelivery(null);
+          setDeliveryVerified(null);
           setRecoveryKind("not_found");
           return;
         }
@@ -154,14 +189,19 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
 
         if (!isHashValid) {
           setDecryptedPayload(null);
+          setDecryptedDelivery(null);
+          setDeliveryVerified(null);
           setRecoveryKind("tampered");
           return;
         }
 
         const shareableKey =
           options.overrideKey ?? extractKeyFromHash(window.location.hash);
+        setActiveKey(shareableKey);
         if (!shareableKey) {
           setDecryptedPayload(null);
+          setDecryptedDelivery(null);
+          setDeliveryVerified(null);
           setRecoveryKind("missing_key");
           return;
         }
@@ -179,7 +219,46 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
           setRecoveryKind(null);
         } catch {
           setDecryptedPayload(null);
+          setDecryptedDelivery(null);
+          setDeliveryVerified(null);
           setRecoveryKind("tampered");
+          return;
+        }
+
+        // Verify and decrypt proof of delivery if attached and committed on-chain.
+        const onChainDeliveryHex = onChain
+          ? bytesToHex(onChain.delivery_hash)
+          : ZERO_HASH_HEX;
+        const hasDeliveryBlob = Boolean(
+          stored.deliveryCiphertext && stored.deliveryIv && stored.deliveryHash
+        );
+        const hasOnChainDelivery = onChainDeliveryHex !== ZERO_HASH_HEX;
+
+        if (hasDeliveryBlob && stored.deliveryCiphertext && stored.deliveryIv && stored.deliveryHash) {
+          const targetDeliveryHex = hasOnChainDelivery
+            ? onChainDeliveryHex
+            : stored.deliveryHash;
+          const deliveryBlob = {
+            deliveryCiphertext: stored.deliveryCiphertext,
+            deliveryIv: stored.deliveryIv,
+            deliveryHash: stored.deliveryHash,
+          };
+          const valid = await verifyDeliveryHash(deliveryBlob, targetDeliveryHex);
+          setDeliveryVerified(valid);
+          if (valid) {
+            try {
+              const deliv = await decryptDelivery(deliveryBlob, shareableKey);
+              setDecryptedDelivery(deliv);
+            } catch {
+              setDecryptedDelivery(null);
+              setDeliveryVerified(false);
+            }
+          } else {
+            setDecryptedDelivery(null);
+          }
+        } else {
+          setDecryptedDelivery(null);
+          setDeliveryVerified(null);
         }
       } finally {
         setIsLoading(false);
@@ -191,6 +270,21 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
   useEffect(() => {
     void loadInvoiceData();
   }, [loadInvoiceData]);
+
+  // Live 1-second timer tick for Funded delivery deadline and Delivered review window.
+  useEffect(() => {
+    if (
+      !onChainInvoice ||
+      (onChainInvoice.status !== InvoiceStatus.Funded &&
+        onChainInvoice.status !== InvoiceStatus.Delivered)
+    ) {
+      return;
+    }
+    const interval = window.setInterval(() => {
+      setNowSecs(Math.floor(Date.now() / 1000));
+    }, 1_000);
+    return () => window.clearInterval(interval);
+  }, [onChainInvoice]);
 
   const handleApplyPastedLink = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -212,8 +306,129 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
     await loadInvoiceData({ silent: true, overrideKey: extracted });
   };
 
+  const pollForStatus = async (
+    targetId: bigint,
+    targetStatus: InvoiceStatus
+  ) => {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const latest = await fetchOnChainInvoice(targetId);
+      if (latest && latest.status === targetStatus) {
+        setOnChainInvoice(latest);
+        if (
+          latest.status !== InvoiceStatus.Funded &&
+          latest.status !== InvoiceStatus.Delivered
+        ) {
+          setAccruedYield(BigInt(0));
+        }
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+    }
+  };
+
+  const handleSubmitDelivery = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+
+    if (!address || !onChainInvoice) {
+      showToast({
+        type: "error",
+        message: "Connect the freelancer wallet to submit delivery.",
+      });
+      return;
+    }
+
+    if (!activeKey) {
+      showToast({
+        type: "error",
+        message: "Missing #key= in the URL. Open the full invoice link to encrypt delivery.",
+      });
+      return;
+    }
+
+    const trimmedUrl = deliveryUrl.trim();
+    const trimmedNotes = deliveryNotes.trim();
+    if (!trimmedUrl || !isSafeHttpUrl(trimmedUrl)) {
+      showToast({
+        type: "error",
+        message: "Enter a valid deliverable link starting with https:// or http://.",
+      });
+      return;
+    }
+
+    setActiveAction("deliver");
+    try {
+      const encrypted = await encryptDelivery(
+        {
+          url: trimmedUrl,
+          notes: trimmedNotes,
+          submittedAt: new Date().toISOString(),
+        },
+        activeKey
+      );
+
+      // Persist ciphertext first so the on-chain delivery_hash points to an available blob.
+      const patchRes = await fetch(
+        `/api/invoices/${encodeURIComponent(invoiceId)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(encrypted.blob),
+        }
+      );
+
+      if (!patchRes.ok) {
+        const errBody = (await patchRes.json()) as { error?: string };
+        throw new Error(
+          errBody.error ?? "Failed to store encrypted delivery proof."
+        );
+      }
+
+      const escrowClient = createEscrowClient({ publicKey: address });
+      const assembled = await escrowClient.submit_delivery({
+        freelancer: address,
+        invoice_id: onChainInvoice.id,
+        delivery_hash: encrypted.deliveryHashBytes,
+      });
+
+      if (assembled.result.isErr()) {
+        throw new Error(
+          `Submit delivery rejected: ${assembled.result.unwrapErr().message}`
+        );
+      }
+
+      const signedXdr = await signXdr(assembled.toXDR());
+      const { txHash } = await submitSponsoredTransaction(signedXdr);
+      setLastTxHash(txHash);
+      setDeliveryUrl("");
+      setDeliveryNotes("");
+
+      showToast({
+        type: "success",
+        message: "Proof of delivery recorded. Client review window started.",
+        txHash,
+      });
+
+      await pollForStatus(onChainInvoice.id, InvoiceStatus.Delivered);
+      await Promise.all([
+        loadInvoiceData({ silent: true, overrideKey: activeKey }),
+        refreshBalance(),
+      ]);
+      router.refresh();
+    } catch (error: unknown) {
+      showToast({
+        type: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to submit encrypted delivery.",
+      });
+    } finally {
+      setActiveAction(null);
+    }
+  };
+
   const executeEscrowAction = async (
-    action: "fund" | "release" | "dispute"
+    action: "fund" | "release" | "auto_release" | "auto_refund" | "dispute"
   ) => {
     if (!address) {
       showToast({
@@ -265,6 +480,34 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
           );
         }
         assembledXdr = assembled.toXDR();
+      } else if (action === "auto_release") {
+        const assembled = await escrowClient.claim_auto_release({
+          freelancer: address,
+          invoice_id: onChainInvoice.id,
+        });
+        if (assembled.result.isErr()) {
+          const code = assembled.result.unwrapErr().message;
+          throw new Error(
+            code === "TimelockNotExpired"
+              ? "Review window has not expired on the Stellar ledger yet. Try again in a few seconds."
+              : `Auto-release rejected: ${code}`
+          );
+        }
+        assembledXdr = assembled.toXDR();
+      } else if (action === "auto_refund") {
+        const assembled = await escrowClient.claim_auto_refund({
+          client: address,
+          invoice_id: onChainInvoice.id,
+        });
+        if (assembled.result.isErr()) {
+          const code = assembled.result.unwrapErr().message;
+          throw new Error(
+            code === "TimelockNotExpired"
+              ? "Delivery deadline has not expired on the Stellar ledger yet. Try again in a few seconds."
+              : `Auto-refund rejected: ${code}`
+          );
+        }
+        assembledXdr = assembled.toXDR();
       } else {
         const assembled = await escrowClient.raise_dispute({
           caller: address,
@@ -287,6 +530,10 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
           ? "Escrow funded. Yield is now accruing."
           : action === "release"
           ? "Payout and yield released to freelancer."
+          : action === "auto_release"
+          ? "Review window expired. Payout claimed by freelancer."
+          : action === "auto_refund"
+          ? "Delivery deadline passed. 100% refunded to client."
           : "Dispute raised. Funds frozen for arbiter.";
 
       showToast({
@@ -298,24 +545,18 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
       const targetStatus =
         action === "fund"
           ? InvoiceStatus.Funded
-          : action === "release"
+          : action === "release" || action === "auto_release"
           ? InvoiceStatus.Released
+          : action === "auto_refund"
+          ? InvoiceStatus.Refunded
           : InvoiceStatus.Disputed;
 
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        const latest = await fetchOnChainInvoice(onChainInvoice.id);
-        if (latest && latest.status === targetStatus) {
-          setOnChainInvoice(latest);
-          if (latest.status !== InvoiceStatus.Funded) {
-            setAccruedYield(BigInt(0));
-          }
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 1_200));
-      }
-
+      await pollForStatus(onChainInvoice.id, targetStatus);
       await Promise.all([
-        loadInvoiceData({ silent: true }),
+        loadInvoiceData({
+          silent: true,
+          ...(activeKey ? { overrideKey: activeKey } : {}),
+        }),
         refreshBalance(),
       ]);
       router.refresh();
@@ -325,7 +566,9 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
           ? error.message
           : "Gasless escrow transaction failed.";
       const friendlyMessage = rawMessage.includes("Error(Contract, #10)")
-        ? "Insufficient USDC balance. Tap +1,000 USDC first."
+        ? action === "fund"
+          ? "Insufficient USDC balance. Tap +1,000 USDC first."
+          : "Timelock has not expired on the Stellar ledger yet. Try again in a few seconds."
         : rawMessage.includes("Error(Contract, #13)")
         ? "Missing USDC trustline. Tap +1,000 USDC to add it automatically."
         : rawMessage;
@@ -372,6 +615,30 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
       usdcBalance < onChainInvoice.amount
   );
 
+  // Timelock countdown math
+  const deliveryDeadlineAt =
+    onChainInvoice && onChainInvoice.funded_at > BigInt(0)
+      ? Number(onChainInvoice.funded_at + onChainInvoice.delivery_deadline_secs)
+      : null;
+  const deliveryRemainingSecs =
+    deliveryDeadlineAt !== null ? Math.max(0, deliveryDeadlineAt - nowSecs) : 0;
+  const deliveryDeadlineExpired =
+    deliveryDeadlineAt !== null && nowSecs >= deliveryDeadlineAt;
+
+  const autoReleaseAt =
+    onChainInvoice && onChainInvoice.delivered_at > BigInt(0)
+      ? Number(onChainInvoice.delivered_at + onChainInvoice.review_window_secs)
+      : null;
+  const reviewRemainingSecs =
+    autoReleaseAt !== null ? Math.max(0, autoReleaseAt - nowSecs) : 0;
+  const reviewWindowExpired =
+    autoReleaseAt !== null && nowSecs >= autoReleaseAt;
+
+  const onChainDeliveryHex = onChainInvoice
+    ? bytesToHex(onChainInvoice.delivery_hash)
+    : ZERO_HASH_HEX;
+  const hasOnChainDeliveryHash = onChainDeliveryHex !== ZERO_HASH_HEX;
+
   const canFund = Boolean(
     !isTampered &&
       !hasInsufficientUsdc &&
@@ -384,15 +651,33 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
     !isTampered &&
       address &&
       onChainInvoice &&
-      currentStatus === InvoiceStatus.Funded &&
+      (currentStatus === InvoiceStatus.Funded ||
+        currentStatus === InvoiceStatus.Delivered) &&
       isClient
   );
   const canDispute = Boolean(
     !isTampered &&
       address &&
       onChainInvoice &&
-      currentStatus === InvoiceStatus.Funded &&
+      (currentStatus === InvoiceStatus.Funded ||
+        currentStatus === InvoiceStatus.Delivered) &&
       (isClient || isFreelancer)
+  );
+  const canAutoRefund = Boolean(
+    !isTampered &&
+      address &&
+      onChainInvoice &&
+      currentStatus === InvoiceStatus.Funded &&
+      isClient &&
+      deliveryDeadlineExpired
+  );
+  const canAutoRelease = Boolean(
+    !isTampered &&
+      address &&
+      onChainInvoice &&
+      currentStatus === InvoiceStatus.Delivered &&
+      isFreelancer &&
+      reviewWindowExpired
   );
 
   const roleBadge = !address
@@ -422,18 +707,25 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
 
   const step1Done =
     currentStatus === InvoiceStatus.Funded ||
+    currentStatus === InvoiceStatus.Delivered ||
     currentStatus === InvoiceStatus.Disputed ||
     currentStatus === InvoiceStatus.Released;
   const step2Done =
-    currentStatus === InvoiceStatus.Funded ||
+    currentStatus === InvoiceStatus.Delivered ||
     currentStatus === InvoiceStatus.Released;
-  const step3Done = currentStatus === InvoiceStatus.Released;
+  const step3Done =
+    currentStatus === InvoiceStatus.Delivered ||
+    currentStatus === InvoiceStatus.Released;
+  const step4Done = currentStatus === InvoiceStatus.Released;
+
+  const isActiveEscrow =
+    currentStatus === InvoiceStatus.Funded ||
+    currentStatus === InvoiceStatus.Delivered;
 
   const hasMobileActions = Boolean(
     onChainInvoice &&
       !isTampered &&
-      (currentStatus === InvoiceStatus.Created ||
-        currentStatus === InvoiceStatus.Funded)
+      (currentStatus === InvoiceStatus.Created || isActiveEscrow)
   );
 
   return (
@@ -460,7 +752,7 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
 
       {/* Main 2-Column Stripe Checkout Layout */}
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_360px]">
-        {/* Left: Invoice Summary & Proof */}
+        {/* Left: Invoice Summary, Deliverable & Proof */}
         <div className="space-y-6">
           <section className="rounded-2xl border border-[#E3EAE6] bg-white p-6 sm:p-8">
             <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-start">
@@ -509,9 +801,28 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
               </div>
             )}
 
+            {/* Agreed Anti-Griefing Timelock Terms */}
+            {onChainInvoice && (
+              <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-[#E3EAE6] bg-[#F8FAF9] px-4 py-3 text-xs text-[#4B5E56]">
+                <span>
+                  Delivery Deadline:{" "}
+                  <strong className="font-mono-tabular text-[#0B0F0D]">
+                    {formatDuration(onChainInvoice.delivery_deadline_secs)}
+                  </strong>
+                </span>
+                <span className="hidden h-3 w-px bg-[#DCE5DF] sm:inline-block" />
+                <span>
+                  Review Window:{" "}
+                  <strong className="font-mono-tabular text-[#0B0F0D]">
+                    {formatDuration(onChainInvoice.review_window_secs)}
+                  </strong>
+                </span>
+              </div>
+            )}
+
             {/* Verified Banner */}
             {commitmentVerified === true && decryptedPayload && (
-              <div className="mt-6 flex items-center gap-2 rounded-xl bg-[#E8F7EE] px-4 py-3 text-xs font-medium text-[#1F3D33]">
+              <div className="mt-5 flex items-center gap-2 rounded-xl bg-[#E8F7EE] px-4 py-3 text-xs font-medium text-[#1F3D33]">
                 <Check className="h-4 w-4 shrink-0" />
                 <span>Commitment verified · decrypted locally in browser</span>
               </div>
@@ -581,13 +892,14 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
               </div>
             )}
 
-            {/* Clean 3-Step Horizontal Stepper */}
+            {/* 4-Step Horizontal Stepper */}
             {onChainInvoice && (
-              <div className="mt-8 grid grid-cols-3 gap-4 border-t border-[#E3EAE6] pt-6">
+              <div className="mt-8 grid grid-cols-2 gap-4 border-t border-[#E3EAE6] pt-6 sm:grid-cols-4">
                 {[
                   { label: "Funded", sub: "In escrow", done: step1Done },
-                  { label: "Review", sub: "Work underway", done: step2Done },
-                  { label: "Released", sub: "Paid out", done: step3Done },
+                  { label: "Delivered", sub: "Proof logged", done: step2Done },
+                  { label: "Review", sub: "Inspection", done: step3Done },
+                  { label: "Released", sub: "Paid out", done: step4Done },
                 ].map((step, idx) => (
                   <div key={step.label}>
                     <div
@@ -609,6 +921,160 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
             )}
           </section>
 
+          {/* Verified Proof of Delivery Card (when Delivered or later with blob) */}
+          {onChainInvoice &&
+            (currentStatus === InvoiceStatus.Delivered ||
+              currentStatus === InvoiceStatus.Released ||
+              currentStatus === InvoiceStatus.Disputed) &&
+            hasOnChainDeliveryHash && (
+              <section className="rounded-2xl border border-[#E3EAE6] bg-white p-6 sm:p-8">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E8F7EE] text-[#1F3D33]">
+                      <PackageCheck className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h2 className="font-display text-lg font-bold text-[#0B0F0D]">
+                        Verified deliverable
+                      </h2>
+                      <p className="text-xs text-[#4B5E56]">
+                        Anchored on-chain with SHA-256 proof of delivery.
+                      </p>
+                    </div>
+                  </div>
+                  {deliveryVerified === true && (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#E8F7EE] px-2.5 py-1 text-xs font-medium text-[#1F3D33]">
+                      <Check className="h-3.5 w-3.5" />
+                      Verified
+                    </span>
+                  )}
+                </div>
+
+                {deliveryVerified === false ? (
+                  <div className="mt-5 rounded-xl border border-[#DFC4D2] bg-[#F9EFF4] p-4 text-xs text-[#806172]">
+                    Delivery payload failed SHA-256 verification against the
+                    on-chain delivery hash. Inspect carefully before releasing.
+                  </div>
+                ) : decryptedDelivery ? (
+                  <div className="mt-5 space-y-4">
+                    <div>
+                      <p className="text-xs font-medium text-[#4B5E56]">
+                        Deliverable link
+                      </p>
+                      {isSafeHttpUrl(decryptedDelivery.url) ? (
+                        <a
+                          href={decryptedDelivery.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="mt-1 inline-flex max-w-full items-center gap-1.5 break-all text-sm font-semibold text-[#1F3D33] hover:underline"
+                        >
+                          {decryptedDelivery.url}
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                        </a>
+                      ) : (
+                        <p className="mt-1 break-all text-sm text-[#0B0F0D]">
+                          {decryptedDelivery.url}
+                        </p>
+                      )}
+                    </div>
+                    {decryptedDelivery.notes && (
+                      <div>
+                        <p className="text-xs font-medium text-[#4B5E56]">
+                          Handoff notes
+                        </p>
+                        <p className="mt-1 whitespace-pre-wrap text-sm leading-[1.6] text-[#0B0F0D]">
+                          {decryptedDelivery.notes}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="mt-4 text-xs text-[#6B7E76]">
+                    Open the full <strong>#key=</strong> link to decrypt
+                    delivery URL and handoff notes locally.
+                  </p>
+                )}
+              </section>
+            )}
+
+          {/* Freelancer Submit Delivery Form (when Funded) */}
+          {onChainInvoice &&
+            currentStatus === InvoiceStatus.Funded &&
+            isFreelancer &&
+            !isTampered && (
+              <section
+                id="submit-delivery-form"
+                className="rounded-2xl border border-[#E3EAE6] bg-white p-6 sm:p-8"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#E8F7EE] text-[#1F3D33]">
+                    <PackageCheck className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[#0B0F0D]">
+                      Submit proof of delivery
+                    </h2>
+                    <p className="mt-0.5 text-sm text-[#4B5E56]">
+                      Encrypted with the invoice key. Starts the{" "}
+                      {formatDuration(onChainInvoice.review_window_secs)} client
+                      review window.
+                    </p>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={(e) => void handleSubmitDelivery(e)}
+                  className="mt-6 space-y-4"
+                >
+                  <div>
+                    <label
+                      htmlFor="delivery-url"
+                      className="block text-sm font-medium text-[#0B0F0D]"
+                    >
+                      Deliverable URL
+                    </label>
+                    <input
+                      id="delivery-url"
+                      type="url"
+                      required
+                      value={deliveryUrl}
+                      onChange={(e) => setDeliveryUrl(e.target.value)}
+                      placeholder="https://github.com/..."
+                      className="mt-1.5 h-11 w-full rounded-[10px] border border-[#DCE5DF] bg-[#F8FAF9] px-3.5 text-sm text-[#0B0F0D] placeholder:text-[#8A9B93] focus:border-[#1F3D33] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="delivery-notes"
+                      className="block text-sm font-medium text-[#0B0F0D]"
+                    >
+                      Handoff notes
+                    </label>
+                    <textarea
+                      id="delivery-notes"
+                      rows={3}
+                      value={deliveryNotes}
+                      onChange={(e) => setDeliveryNotes(e.target.value)}
+                      placeholder="Summary of completed work, credentials, or review instructions."
+                      className="mt-1.5 w-full rounded-[10px] border border-[#DCE5DF] bg-[#F8FAF9] px-3.5 py-2.5 text-sm text-[#0B0F0D] placeholder:text-[#8A9B93] focus:border-[#1F3D33] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={activeAction !== null || !activeKey}
+                    className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-5 text-sm font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
+                  >
+                    {activeAction === "deliver" && (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    )}
+                    {activeAction === "deliver"
+                      ? "Submitting..."
+                      : "Submit Delivery (Gasless)"}
+                  </button>
+                </form>
+              </section>
+            )}
+
           {/* Clean Hairline On-Chain Proof */}
           <section className="rounded-2xl border border-[#E3EAE6] bg-white px-6 py-5 sm:px-8">
             <h2 className="text-sm font-semibold text-[#0B0F0D]">
@@ -620,9 +1086,21 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
                   <div className="flex justify-between py-2.5">
                     <dt className="font-sans text-[#4B5E56]">Commitment</dt>
                     <dd className="text-[#0B0F0D]">
-                      {truncateAddress(bytesToHex(onChainInvoice.metadata_hash), 8, 6)}
+                      {truncateAddress(
+                        bytesToHex(onChainInvoice.metadata_hash),
+                        8,
+                        6
+                      )}
                     </dd>
                   </div>
+                  {hasOnChainDeliveryHash && (
+                    <div className="flex justify-between py-2.5">
+                      <dt className="font-sans text-[#4B5E56]">Delivery hash</dt>
+                      <dd className="text-[#0B0F0D]">
+                        {truncateAddress(onChainDeliveryHex, 8, 6)}
+                      </dd>
+                    </div>
+                  )}
                   <div className="flex justify-between py-2.5">
                     <dt className="font-sans text-[#4B5E56]">Freelancer</dt>
                     <dd className="text-[#0B0F0D]">
@@ -695,7 +1173,7 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
           </section>
         </div>
 
-        {/* Right: Role, Yield & Actions */}
+        {/* Right: Role, Yield, Countdown & Actions */}
         <div>
           <section className="rounded-2xl border border-[#E3EAE6] bg-white p-6">
             <span
@@ -704,7 +1182,7 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
               {roleBadge.label}
             </span>
 
-            {onChainInvoice && currentStatus === InvoiceStatus.Funded && (
+            {onChainInvoice && isActiveEscrow && (
               <div className="mt-6 border-t border-[#E3EAE6] pt-5">
                 <p className="text-xs font-medium text-[#4B5E56]">
                   Live yield · 4.50% APY
@@ -718,6 +1196,39 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
               </div>
             )}
 
+            {/* Live Timelock Countdown */}
+            {onChainInvoice && currentStatus === InvoiceStatus.Funded && (
+              <div className="mt-5 rounded-xl border border-[#E3EAE6] bg-[#F8FAF9] px-4 py-3.5">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[#4B5E56]">
+                  <Clock className="h-3.5 w-3.5" />
+                  <span>
+                    {deliveryDeadlineExpired
+                      ? "Delivery deadline passed"
+                      : "Delivery deadline in"}
+                  </span>
+                </div>
+                <p className="font-mono-tabular mt-1 text-xl font-bold text-[#0B0F0D]">
+                  {formatCountdown(deliveryRemainingSecs)}
+                </p>
+              </div>
+            )}
+
+            {onChainInvoice && currentStatus === InvoiceStatus.Delivered && (
+              <div className="mt-5 rounded-xl border border-[#BAE6FD] bg-[#E0F2FE] px-4 py-3.5">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[#0369A1]">
+                  <Clock className="h-3.5 w-3.5" />
+                  <span>
+                    {reviewWindowExpired
+                      ? "Auto-release unlocked"
+                      : "Auto-release in"}
+                  </span>
+                </div>
+                <p className="font-mono-tabular mt-1 text-xl font-bold text-[#0B0F0D]">
+                  {formatCountdown(reviewRemainingSecs)}
+                </p>
+              </div>
+            )}
+
             {onChainInvoice && (
               <div
                 className={`mt-6 space-y-2.5 ${
@@ -726,8 +1237,7 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
               >
                 {!address &&
                 !isTampered &&
-                (currentStatus === InvoiceStatus.Created ||
-                  currentStatus === InvoiceStatus.Funded) ? (
+                (currentStatus === InvoiceStatus.Created || isActiveEscrow) ? (
                   <>
                     <button
                       type="button"
@@ -777,17 +1287,87 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
                   </>
                 ) : currentStatus === InvoiceStatus.Funded ? (
                   <>
+                    {isClient && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void executeEscrowAction("release")}
+                          disabled={!canRelease || activeAction !== null}
+                          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-4 text-sm font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {activeAction === "release" && (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          )}
+                          Approve &amp; release (Gasless)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void executeEscrowAction("auto_refund")}
+                          disabled={!canAutoRefund || activeAction !== null}
+                          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] border border-[#DCE5DF] bg-white px-4 text-sm font-medium text-[#0B0F0D] transition-colors hover:bg-[#F1F5F3] disabled:cursor-not-allowed disabled:opacity-45"
+                        >
+                          {activeAction === "auto_refund" && (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          )}
+                          {deliveryDeadlineExpired
+                            ? "Claim Auto-Refund (Gasless)"
+                            : `Auto-Refund (${formatCountdown(deliveryRemainingSecs)})`}
+                        </button>
+                      </>
+                    )}
+                    {isFreelancer && (
+                      <a
+                        href="#submit-delivery-form"
+                        className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-4 text-sm font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90"
+                      >
+                        Submit Delivery
+                      </a>
+                    )}
                     <button
                       type="button"
-                      onClick={() => void executeEscrowAction("release")}
-                      disabled={!canRelease || activeAction !== null}
-                      className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-4 text-sm font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                      onClick={() => void executeEscrowAction("dispute")}
+                      disabled={!canDispute || activeAction !== null}
+                      className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] border border-[#DFC4D2] bg-white px-4 text-sm font-medium text-[#806172] transition-colors hover:bg-[#F9EFF4] disabled:cursor-not-allowed disabled:opacity-45"
                     >
-                      {activeAction === "release" && (
+                      {activeAction === "dispute" && (
                         <Loader2 className="h-4 w-4 animate-spin" />
                       )}
-                      Approve &amp; release
+                      Raise dispute
                     </button>
+                    <p className="pt-1 text-center text-xs text-[#6B7E76]">
+                      0 XLM gas · sponsored automatically
+                    </p>
+                  </>
+                ) : currentStatus === InvoiceStatus.Delivered ? (
+                  <>
+                    {isClient && (
+                      <button
+                        type="button"
+                        onClick={() => void executeEscrowAction("release")}
+                        disabled={!canRelease || activeAction !== null}
+                        className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-4 text-sm font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {activeAction === "release" && (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        )}
+                        Approve &amp; release (Gasless)
+                      </button>
+                    )}
+                    {isFreelancer && (
+                      <button
+                        type="button"
+                        onClick={() => void executeEscrowAction("auto_release")}
+                        disabled={!canAutoRelease || activeAction !== null}
+                        className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-4 text-sm font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        {activeAction === "auto_release" && (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        )}
+                        {reviewWindowExpired
+                          ? "Claim Auto-Release (Gasless)"
+                          : `Auto-Release (${formatCountdown(reviewRemainingSecs)})`}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void executeEscrowAction("dispute")}
@@ -871,17 +1451,53 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
               >
                 Dispute
               </button>
-              <button
-                type="button"
-                onClick={() => void executeEscrowAction("release")}
-                disabled={!canRelease || activeAction !== null}
-                className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-4 text-sm font-semibold text-[#0B0F0D] disabled:opacity-45"
-              >
-                {activeAction === "release" && (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                )}
-                Approve &amp; release
-              </button>
+              {isFreelancer && currentStatus === InvoiceStatus.Funded ? (
+                <a
+                  href="#submit-delivery-form"
+                  className="inline-flex h-11 flex-1 items-center justify-center rounded-[10px] bg-[#A8E6C1] px-4 text-sm font-semibold text-[#0B0F0D]"
+                >
+                  Submit Delivery
+                </a>
+              ) : isFreelancer && currentStatus === InvoiceStatus.Delivered ? (
+                <button
+                  type="button"
+                  onClick={() => void executeEscrowAction("auto_release")}
+                  disabled={!canAutoRelease || activeAction !== null}
+                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-4 text-sm font-semibold text-[#0B0F0D] disabled:opacity-45"
+                >
+                  {activeAction === "auto_release" && (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  )}
+                  {reviewWindowExpired
+                    ? "Auto-Release"
+                    : formatCountdown(reviewRemainingSecs)}
+                </button>
+              ) : currentStatus === InvoiceStatus.Funded &&
+                deliveryDeadlineExpired ? (
+                <button
+                  type="button"
+                  onClick={() => void executeEscrowAction("auto_refund")}
+                  disabled={!canAutoRefund || activeAction !== null}
+                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-4 text-sm font-semibold text-[#0B0F0D] disabled:opacity-45"
+                >
+                  {activeAction === "auto_refund" && (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  )}
+                  Auto-Refund
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void executeEscrowAction("release")}
+                  disabled={!canRelease || activeAction !== null}
+                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-[10px] bg-[#A8E6C1] px-4 text-sm font-semibold text-[#0B0F0D] disabled:opacity-45"
+                >
+                  {activeAction === "release" && (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  )}
+                  Approve &amp; release
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -12,4 +12,6 @@ pub enum EscrowError {
     Unauthorized = 6,
     InvalidFeeBps = 7,
     Overflow = 8,
+    InvalidDuration = 9,
+    TimelockNotExpired = 10,
 }

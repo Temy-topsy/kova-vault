@@ -18,6 +18,23 @@ export interface EncryptInvoiceResult {
   metadataHashBytes: Uint8Array;
 }
 
+export interface DeliveryPayload {
+  url: string;
+  notes: string;
+  submittedAt: string;
+}
+
+export interface EncryptedDeliveryBlob {
+  deliveryCiphertext: string;
+  deliveryIv: string;
+  deliveryHash: string;
+}
+
+export interface EncryptDeliveryResult {
+  blob: EncryptedDeliveryBlob;
+  deliveryHashBytes: Uint8Array;
+}
+
 const AES_KEY_BYTE_LENGTH = 32;
 const AES_GCM_IV_BYTE_LENGTH = 12;
 const SALT_BYTE_LENGTH = 16;
@@ -296,4 +313,167 @@ export function extractKeyFromHash(urlHash: string): string | null {
   }
 
   return key;
+}
+
+function isDeliveryPayload(value: unknown): value is DeliveryPayload {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.url === "string" &&
+    typeof record.notes === "string" &&
+    typeof record.submittedAt === "string"
+  );
+}
+
+async function computeDeliveryHash(
+  deliveryCiphertext: string,
+  deliveryIv: string
+): Promise<{ bytes: Uint8Array<ArrayBuffer>; hex: string }> {
+  const cryptoApi = getCrypto();
+  const encoded = new TextEncoder().encode(deliveryCiphertext + deliveryIv);
+  const digest = await cryptoApi.subtle.digest("SHA-256", encoded);
+  const bytes = new Uint8Array(digest);
+  return {
+    bytes,
+    hex: bytesToHex(bytes),
+  };
+}
+
+/**
+ * Encrypts a proof-of-delivery payload with the invoice's existing 256-bit
+ * AES-GCM key using a fresh random 96-bit IV, and computes the SHA-256
+ * delivery commitment hash for on-chain Soroban storage.
+ */
+export async function encryptDelivery(
+  payload: DeliveryPayload,
+  shareableKey: string
+): Promise<EncryptDeliveryResult> {
+  const cryptoApi = getCrypto();
+
+  let rawKeyBytes: Uint8Array<ArrayBuffer>;
+  try {
+    rawKeyBytes = fromBase64Url(shareableKey);
+  } catch {
+    throw new Error("Failed to encrypt delivery: malformed encryption key.");
+  }
+
+  if (rawKeyBytes.byteLength !== AES_KEY_BYTE_LENGTH) {
+    throw new Error("Failed to encrypt delivery: invalid key length.");
+  }
+
+  const cryptoKey = await cryptoApi.subtle.importKey(
+    "raw",
+    rawKeyBytes,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt"]
+  );
+
+  // Always generate a fresh 12-byte IV so AES-GCM nonces are never reused.
+  const iv = cryptoApi.getRandomValues(new Uint8Array(AES_GCM_IV_BYTE_LENGTH));
+  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
+  const encryptedBuffer = await cryptoApi.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    cryptoKey,
+    plaintext
+  );
+
+  const deliveryCiphertext = toBase64Url(new Uint8Array(encryptedBuffer));
+  const deliveryIv = toBase64Url(iv);
+  const { bytes: deliveryHashBytes, hex: deliveryHash } =
+    await computeDeliveryHash(deliveryCiphertext, deliveryIv);
+
+  return {
+    blob: {
+      deliveryCiphertext,
+      deliveryIv,
+      deliveryHash,
+    },
+    deliveryHashBytes,
+  };
+}
+
+/**
+ * Decrypts an encrypted delivery blob using the invoice's `#key=` AES-256-GCM key.
+ */
+export async function decryptDelivery(
+  blob: EncryptedDeliveryBlob,
+  shareableKey: string
+): Promise<DeliveryPayload> {
+  const cryptoApi = getCrypto();
+
+  let rawKeyBytes: Uint8Array<ArrayBuffer>;
+  let ivBytes: Uint8Array<ArrayBuffer>;
+  let ciphertextBytes: Uint8Array<ArrayBuffer>;
+
+  try {
+    rawKeyBytes = fromBase64Url(shareableKey);
+    ivBytes = fromBase64Url(blob.deliveryIv);
+    ciphertextBytes = fromBase64Url(blob.deliveryCiphertext);
+  } catch {
+    throw new Error("Failed to decrypt delivery: malformed key or ciphertext encoding.");
+  }
+
+  if (rawKeyBytes.byteLength !== AES_KEY_BYTE_LENGTH) {
+    throw new Error("Failed to decrypt delivery: invalid key length.");
+  }
+  if (ivBytes.byteLength !== AES_GCM_IV_BYTE_LENGTH) {
+    throw new Error("Failed to decrypt delivery: invalid IV length.");
+  }
+
+  let cryptoKey: CryptoKey;
+  try {
+    cryptoKey = await cryptoApi.subtle.importKey(
+      "raw",
+      rawKeyBytes,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["decrypt"]
+    );
+  } catch {
+    throw new Error("Failed to decrypt delivery: could not import decryption key.");
+  }
+
+  let decryptedBuffer: ArrayBuffer;
+  try {
+    decryptedBuffer = await cryptoApi.subtle.decrypt(
+      { name: "AES-GCM", iv: ivBytes },
+      cryptoKey,
+      ciphertextBytes
+    );
+  } catch {
+    throw new Error("Failed to decrypt delivery: incorrect key or tampered ciphertext.");
+  }
+
+  let parsed: unknown;
+  try {
+    const decoded = new TextDecoder().decode(decryptedBuffer);
+    parsed = JSON.parse(decoded);
+  } catch {
+    throw new Error("Failed to decrypt delivery: decrypted payload is not valid JSON.");
+  }
+
+  if (!isDeliveryPayload(parsed)) {
+    throw new Error("Failed to decrypt delivery: payload schema is invalid.");
+  }
+
+  return parsed;
+}
+
+/**
+ * Recomputes SHA-256(deliveryCiphertext + deliveryIv) and compares it against
+ * the on-chain `delivery_hash` hex string.
+ */
+export async function verifyDeliveryHash(
+  blob: EncryptedDeliveryBlob,
+  expectedHashHex: string
+): Promise<boolean> {
+  if (!HEX_64_PATTERN.test(expectedHashHex)) {
+    return false;
+  }
+
+  const { hex } = await computeDeliveryHash(blob.deliveryCiphertext, blob.deliveryIv);
+  return constantTimeEqual(hex, expectedHashHex.toLowerCase());
 }

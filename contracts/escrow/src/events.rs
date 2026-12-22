@@ -18,6 +18,8 @@ pub struct InvoiceCreatedEvent {
     pub token: Address,
     pub amount: i128,
     pub metadata_hash: BytesN<32>,
+    pub delivery_deadline_secs: u64,
+    pub review_window_secs: u64,
 }
 
 #[contractevent(topics = ["escrow", "funded"])]
@@ -27,6 +29,15 @@ pub struct InvoiceFundedEvent {
     pub client: Address,
     pub amount: i128,
     pub yield_shares: i128,
+}
+
+#[contractevent(topics = ["escrow", "delivered"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InvoiceDeliveredEvent {
+    pub invoice_id: u64,
+    pub freelancer: Address,
+    pub delivery_hash: BytesN<32>,
+    pub delivered_at: u64,
 }
 
 #[contractevent(topics = ["escrow", "disputed"])]
@@ -79,6 +90,8 @@ pub fn emit_created(
     token: Address,
     amount: i128,
     metadata_hash: BytesN<32>,
+    delivery_deadline_secs: u64,
+    review_window_secs: u64,
 ) {
     InvoiceCreatedEvent {
         invoice_id,
@@ -86,6 +99,8 @@ pub fn emit_created(
         token,
         amount,
         metadata_hash,
+        delivery_deadline_secs,
+        review_window_secs,
     }
     .publish(env);
 }
@@ -102,6 +117,22 @@ pub fn emit_funded(
         client,
         amount,
         yield_shares,
+    }
+    .publish(env);
+}
+
+pub fn emit_delivered(
+    env: &Env,
+    invoice_id: u64,
+    freelancer: Address,
+    delivery_hash: BytesN<32>,
+    delivered_at: u64,
+) {
+    InvoiceDeliveredEvent {
+        invoice_id,
+        freelancer,
+        delivery_hash,
+        delivered_at,
     }
     .publish(env);
 }

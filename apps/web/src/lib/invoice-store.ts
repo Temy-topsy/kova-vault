@@ -8,6 +8,16 @@ export interface StoredEncryptedInvoice {
   salt: string;
   metadataHashHex: string;
   createdAt: string;
+  deliveryCiphertext?: string;
+  deliveryIv?: string;
+  deliveryHash?: string;
+  deliveredAt?: string;
+}
+
+export interface EncryptedDeliveryUpdate {
+  deliveryCiphertext: string;
+  deliveryIv: string;
+  deliveryHash: string;
 }
 
 interface GlobalStoreContainer {
@@ -81,6 +91,10 @@ function getMemoryMap(): Map<string, StoredEncryptedInvoice> {
   return container.__kovaEncryptedInvoices;
 }
 
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
+
 function isStoredEncryptedInvoice(value: unknown): value is StoredEncryptedInvoice {
   if (typeof value !== "object" || value === null) {
     return false;
@@ -92,7 +106,11 @@ function isStoredEncryptedInvoice(value: unknown): value is StoredEncryptedInvoi
     typeof record.iv === "string" &&
     typeof record.salt === "string" &&
     typeof record.metadataHashHex === "string" &&
-    typeof record.createdAt === "string"
+    typeof record.createdAt === "string" &&
+    isOptionalString(record.deliveryCiphertext) &&
+    isOptionalString(record.deliveryIv) &&
+    isOptionalString(record.deliveryHash) &&
+    isOptionalString(record.deliveredAt)
   );
 }
 
@@ -154,6 +172,14 @@ export async function saveEncryptedInvoice(
     salt: record.salt,
     metadataHashHex: record.metadataHashHex.toLowerCase(),
     createdAt: record.createdAt,
+    ...(record.deliveryCiphertext !== undefined
+      ? { deliveryCiphertext: record.deliveryCiphertext }
+      : {}),
+    ...(record.deliveryIv !== undefined ? { deliveryIv: record.deliveryIv } : {}),
+    ...(record.deliveryHash !== undefined
+      ? { deliveryHash: record.deliveryHash.toLowerCase() }
+      : {}),
+    ...(record.deliveredAt !== undefined ? { deliveredAt: record.deliveredAt } : {}),
   };
 
   const upstash = getUpstashConfig();
@@ -223,4 +249,28 @@ export async function listEncryptedInvoices(): Promise<StoredEncryptedInvoice[]>
   return Array.from(map.values()).sort((a, b) =>
     b.createdAt.localeCompare(a.createdAt)
   );
+}
+
+/**
+ * Attaches an encrypted proof-of-delivery payload to an existing invoice record.
+ * Plaintext deliverable URLs and handoff notes are never accepted or stored.
+ */
+export async function attachEncryptedDelivery(
+  invoiceId: string,
+  delivery: EncryptedDeliveryUpdate
+): Promise<StoredEncryptedInvoice | null> {
+  const existing = await getEncryptedInvoice(invoiceId);
+  if (!existing) {
+    return null;
+  }
+
+  const updated: StoredEncryptedInvoice = {
+    ...existing,
+    deliveryCiphertext: delivery.deliveryCiphertext,
+    deliveryIv: delivery.deliveryIv,
+    deliveryHash: delivery.deliveryHash.toLowerCase(),
+    deliveredAt: new Date().toISOString(),
+  };
+
+  return saveEncryptedInvoice(updated);
 }
