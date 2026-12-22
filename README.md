@@ -46,7 +46,7 @@ Network: **Test SDF Network ; September 2015** (`https://soroban-testnet.stellar
 
 | Component | Contract / Account ID | Explorer |
 | :--- | :--- | :--- |
-| **Escrow Contract** | `CCKXPGUDG4TWOP5MCMK3WIUMBJ3MHLQZMH5ITSK4Z5SQUJTGMW4ASGPL` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CCKXPGUDG4TWOP5MCMK3WIUMBJ3MHLQZMH5ITSK4Z5SQUJTGMW4ASGPL) |
+| **Escrow Contract** | `CA34GNIIVU3AH23HORAZ5RTQ5VSTTVQBM2C4D3S3V5BPBFME3DQMUBK6` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CA34GNIIVU3AH23HORAZ5RTQ5VSTTVQBM2C4D3S3V5BPBFME3DQMUBK6) |
 | **Yield Vault Contract** | `CAU3ZCDNQVCBLDSLGZXD4P3KFVDIVRPOCXC4WQDIU6HWYOVWGFEPKOAC` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CAU3ZCDNQVCBLDSLGZXD4P3KFVDIVRPOCXC4WQDIU6HWYOVWGFEPKOAC) |
 | **Testnet USDC SAC** | `CA4EQPJK33ZONT6U64PUNHKPKVVAJT7BC7S274U25MLYQULCANHZWGOB` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CA4EQPJK33ZONT6U64PUNHKPKVVAJT7BC7S274U25MLYQULCANHZWGOB) |
 | **Admin / Arbiter** | `GDLXXGRPJVXWIOY54474UF7PUXCACDASXVB5KCMPRAYEEK7KKK7LFQDZ` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/account/GDLXXGRPJVXWIOY54474UF7PUXCACDASXVB5KCMPRAYEEK7KKK7LFQDZ) |
@@ -113,3 +113,9 @@ cd contracts && cargo test
 * **Wallet Onboarding:** Supports Freighter/Varial browser extensions alongside a **1-Click Local Testnet Key** (Friendbot-activated) so judges without a browser wallet extension can test the complete end-to-end flow immediately.
 * **Encrypted Off-Chain Storage:** Only encrypted ciphertext, IV, salt, and commitment hash are sent to `/api/invoices`. Uses Upstash Redis REST API when `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are configured (recommended for Vercel), and automatically falls back to `.data/invoices.json` locally.
 * **MVP Exclusions:** Strictly Stellar Testnet USDC (no fiat/Naira bank off-ramps, no WASM ZK circuits, single-milestone escrow per invoice).
+
+### Governance & Security Architecture
+
+* **Testnet Verification:** Uses a single arbiter key (`GDLXXGRPJVXWIOY54474UF7PUXCACDASXVB5KCMPRAYEEK7KKK7LFQDZ`) for rapid hackathon verification.
+* **Mainnet Multisig Path:** In production, `Config.admin` is configured as a Stellar native `m-of-n` multisig account (via protocol `SetOptions` thresholds) so no single party can unilaterally release or refund disputed funds.
+* **Zero-Knowledge Isolation:** Even the arbiter cannot read invoice titles or delivery notes unless a party explicitly shares the `#key=` out-of-band during a dispute.

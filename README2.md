@@ -29,9 +29,7 @@ Core capabilities:
 | **Crypto Layer (`crypto.ts`)** | Complete & Passing | `node apps/web/src/lib/crypto.test.mjs` exits `0` (includes encrypted invoice + encrypted delivery tests). |
 | **Next.js API & Store** | Complete & Built | `GET/POST /api/invoices`, `GET/PATCH /api/invoices/[id]`, `POST /api/faucet`, `POST /api/sponsor`. Upstash Redis REST API with `.data/invoices.json` fallback. |
 | **TypeScript Bindings (`packages/contracts-client/escrow`)** | Updated to Pass 1 | `Spec` XDR entries regenerated and verified with `@stellar/stellar-sdk` 17.5. |
-| **Soroban Rust Contracts (`contracts/escrow`)** | Upgraded to Pass 1 (NOT YET REDEPLOYED) | Local Windows machine has **no Rust / `cargo` / `stellar` CLI / WSL**. `cargo test` and Testnet redeployment MUST be run in GitHub Codespaces (or CI). |
-
-> **Critical Warning:** Because the new Pass 1 `escrow` contract has **not yet been redeployed** to Stellar Testnet, the live `NEXT_PUBLIC_ESCROW_CONTRACT_ID` in `scripts/deployments.json`, `.env.example`, and `apps/web/.env.local` still points to the **v0** contract (`CCKXPGUDG4TWOP5MCMK3WIUMBJ3MHLQZMH5ITSK4Z5SQUJTGMW4ASGPL`), which expects the old 4-arg `create_invoice` signature. Once the new Pass 1 WASM is deployed and initialized on Testnet, update `scripts/deployments.json`, `.env.example`, `apps/web/.env.local`, and Vercel env vars with the new `escrowContractId`.
+| **Soroban Rust Contracts (`contracts/escrow`)** | Deployed & Initialized (Pass 1) | `cargo test` passed (`8` escrow + `3` vault tests). Built (`11` functions), deployed, and initialized on Testnet as `CA34GNIIVU3AH23HORAZ5RTQ5VSTTVQBM2C4D3S3V5BPBFME3DQMUBK6`. |
 
 ---
 
@@ -116,7 +114,7 @@ RPC URL: `https://soroban-testnet.stellar.org`
 
 | Component | ID |
 | :--- | :--- |
-| **Escrow Contract (v0, replace after Pass 1 deploy)** | `CCKXPGUDG4TWOP5MCMK3WIUMBJ3MHLQZMH5ITSK4Z5SQUJTGMW4ASGPL` |
+| **Escrow Contract (Pass 1)** | `CA34GNIIVU3AH23HORAZ5RTQ5VSTTVQBM2C4D3S3V5BPBFME3DQMUBK6` |
 | **Yield Vault Contract (4.50% APY)** | `CAU3ZCDNQVCBLDSLGZXD4P3KFVDIVRPOCXC4WQDIU6HWYOVWGFEPKOAC` |
 | **Testnet USDC SAC** | `CA4EQPJK33ZONT6U64PUNHKPKVVAJT7BC7S274U25MLYQULCANHZWGOB` |
 | **Admin / Arbiter / Treasury / USDC Issuer** | `GDLXXGRPJVXWIOY54474UF7PUXCACDASXVB5KCMPRAYEEK7KKK7LFQDZ` |

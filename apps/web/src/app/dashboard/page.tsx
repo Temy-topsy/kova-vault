@@ -4,7 +4,9 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useRef,
   useState,
+  type ChangeEvent,
   type FormEvent,
 } from "react";
 import Link from "next/link";
@@ -13,10 +15,13 @@ import {
   ArrowRight,
   Check,
   Copy,
+  Download,
   ExternalLink,
+  KeyRound,
   Loader2,
   Lock,
   RefreshCw,
+  Upload,
   X,
 } from "lucide-react";
 import { useWallet } from "@/components/WalletProvider";
@@ -24,11 +29,13 @@ import {
   buildPaymentUrl,
   decryptInvoice,
   encryptInvoice,
+  extractKeyFromHash,
   type InvoicePayload,
 } from "@/lib/crypto";
 import {
   InvoiceStatus,
   TEST_USDC_CONTRACT_ID,
+  computeLiveYieldStroops,
   createEscrowClient,
   fetchOnChainInvoice,
   fetchPreviewWithdraw,
@@ -36,6 +43,7 @@ import {
   parseUsdc,
   statusLabel,
   stellarExpertTxUrl,
+  truncateAddress,
   type Invoice,
 } from "@/lib/stellar";
 import type { StoredEncryptedInvoice } from "@/lib/invoice-store";
@@ -53,6 +61,8 @@ interface CreatedLinkState {
   paymentUrl: string;
   txHash: string;
 }
+
+type RoleTab = "issued" | "paid";
 
 type StatusFilter =
   | "All"
@@ -113,6 +123,16 @@ function saveLocalKey(invoiceId: string, key: string): void {
   }
 }
 
+function normalizeCandidateKey(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return null;
+  }
+  return extractKeyFromHash(
+    trimmed.includes("#") ? trimmed : `#key=${trimmed}`
+  );
+}
+
 function statusBadgeClass(status: InvoiceStatus | null): string {
   switch (status) {
     case InvoiceStatus.Funded:
@@ -160,7 +180,14 @@ function DashboardContent() {
 
   const [invoices, setInvoices] = useState<EnrichedInvoice[]>([]);
   const [isLoadingList, setIsLoadingList] = useState(true);
+  const [roleTab, setRoleTab] = useState<RoleTab>("issued");
   const [activeFilter, setActiveFilter] = useState<StatusFilter>("All");
+  const [nowSecs, setNowSecs] = useState<number>(() =>
+    Math.floor(Date.now() / 1000)
+  );
+  const [unlockingId, setUnlockingId] = useState<string | null>(null);
+  const [unlockInput, setUnlockInput] = useState("");
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
 
   // Open modal automatically when arriving via sidebar "Create Invoice" link (?create=1).
   useEffect(() => {
@@ -245,6 +272,146 @@ function DashboardContent() {
     }
     void loadInvoices();
   }, [address, loadInvoices]);
+
+  // Live 1-second yield ticker when any Funded or Delivered invoice is active.
+  useEffect(() => {
+    const hasActiveYield = invoices.some(
+      (item) =>
+        item.onChain &&
+        (item.onChain.status === InvoiceStatus.Funded ||
+          item.onChain.status === InvoiceStatus.Delivered)
+    );
+    if (!hasActiveYield) {
+      return;
+    }
+    const interval = window.setInterval(() => {
+      setNowSecs(Math.floor(Date.now() / 1000));
+    }, 1_000);
+    return () => window.clearInterval(interval);
+  }, [invoices]);
+
+  const handleExportBackup = () => {
+    const keys = readLocalKeys();
+    const count = Object.keys(keys).length;
+    if (count === 0) {
+      showToast({
+        type: "error",
+        message: "No local decryption keys found to export.",
+      });
+      return;
+    }
+    const blob = new Blob([JSON.stringify(keys, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `kovavault-keys-backup-${new Date()
+      .toISOString()
+      .slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast({
+      type: "success",
+      message: `Exported ${count} invoice ${count === 1 ? "key" : "keys"} to JSON.`,
+    });
+  };
+
+  const handleImportBackup = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) {
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new Error("Backup file must be a JSON object mapping invoiceId to key.");
+      }
+
+      const entries = Object.entries(parsed as Record<string, unknown>);
+      let importedCount = 0;
+      for (const [id, rawVal] of entries) {
+        if (typeof rawVal !== "string") {
+          continue;
+        }
+        const validKey = normalizeCandidateKey(rawVal);
+        if (validKey) {
+          saveLocalKey(id, validKey);
+          importedCount += 1;
+        }
+      }
+
+      if (importedCount === 0) {
+        throw new Error("No valid invoice keys were found in the backup file.");
+      }
+
+      showToast({
+        type: "success",
+        message: `Restored ${importedCount} invoice ${
+          importedCount === 1 ? "key" : "keys"
+        } from backup.`,
+      });
+      await loadInvoices();
+    } catch (error: unknown) {
+      showToast({
+        type: "error",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Failed to import key backup.",
+      });
+    }
+  };
+
+  const handleUnlockRow = async (
+    item: EnrichedInvoice,
+    event: FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault();
+    const validKey = normalizeCandidateKey(unlockInput);
+    if (!validKey) {
+      showToast({
+        type: "error",
+        message: "Paste a valid #key= or full /pay/[id]#key= link.",
+      });
+      return;
+    }
+
+    try {
+      const decrypted = await decryptInvoice(
+        {
+          ciphertext: item.stored.ciphertext,
+          iv: item.stored.iv,
+          salt: item.stored.salt,
+        },
+        validKey
+      );
+      saveLocalKey(item.stored.invoiceId, validKey);
+      setInvoices((prev) =>
+        prev.map((row) =>
+          row.stored.invoiceId === item.stored.invoiceId
+            ? { ...row, localKey: validKey, decrypted }
+            : row
+        )
+      );
+      setUnlockingId(null);
+      setUnlockInput("");
+      showToast({
+        type: "success",
+        message: `Invoice #${item.stored.invoiceId} unlocked locally.`,
+      });
+    } catch {
+      showToast({
+        type: "error",
+        message: "That key does not decrypt this invoice.",
+      });
+    }
+  };
 
   const handleCreateInvoice = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -448,8 +615,39 @@ function DashboardContent() {
     );
   }
 
-  // Live KPI totals
-  const totalLocked = invoices.reduce((sum, item) => {
+  const issuedInvoices = invoices.filter(
+    (item) =>
+      item.onChain?.freelancer === address ||
+      (!item.onChain && Boolean(item.localKey))
+  );
+  const paidInvoices = invoices.filter(
+    (item) => item.onChain?.client === address
+  );
+  const walletInvoices = invoices.filter(
+    (item) =>
+      item.onChain?.freelancer === address ||
+      item.onChain?.client === address ||
+      (!item.onChain && Boolean(item.localKey))
+  );
+
+  const getLiveItemYield = (item: EnrichedInvoice): bigint => {
+    if (
+      item.onChain &&
+      (item.onChain.status === InvoiceStatus.Funded ||
+        item.onChain.status === InvoiceStatus.Delivered)
+    ) {
+      const live = computeLiveYieldStroops(
+        item.onChain.amount,
+        item.onChain.funded_at,
+        nowSecs
+      );
+      return live > item.accruedYield ? live : item.accruedYield;
+    }
+    return item.accruedYield;
+  };
+
+  // Live KPI totals scoped to connected wallet
+  const totalLocked = walletInvoices.reduce((sum, item) => {
     if (
       item.onChain &&
       (item.onChain.status === InvoiceStatus.Funded ||
@@ -461,12 +659,12 @@ function DashboardContent() {
     return sum;
   }, BigInt(0));
 
-  const totalAccruedYield = invoices.reduce(
-    (sum, item) => sum + item.accruedYield,
+  const totalAccruedYield = walletInvoices.reduce(
+    (sum, item) => sum + getLiveItemYield(item),
     BigInt(0)
   );
 
-  const totalReleased = invoices.reduce((sum, item) => {
+  const totalReleased = walletInvoices.reduce((sum, item) => {
     if (item.onChain && item.onChain.status === InvoiceStatus.Released) {
       return sum + item.onChain.amount;
     }
@@ -475,8 +673,8 @@ function DashboardContent() {
 
   // Auto-hiding Getting Started checklist
   const hasUsdc = usdcBalance !== null && usdcBalance > BigInt(0);
-  const hasCreated = invoices.length > 0;
-  const hasFundedOrReleased = invoices.some(
+  const hasCreated = walletInvoices.length > 0;
+  const hasFundedOrReleased = walletInvoices.some(
     (i) =>
       i.onChain &&
       (i.onChain.status === InvoiceStatus.Funded ||
@@ -493,7 +691,9 @@ function DashboardContent() {
     { label: "Fund & release", done: hasFundedOrReleased },
   ];
 
-  const filteredInvoices = invoices.filter((item) => {
+  const tabInvoices = roleTab === "issued" ? issuedInvoices : paidInvoices;
+
+  const filteredInvoices = tabInvoices.filter((item) => {
     if (activeFilter === "All") {
       return true;
     }
@@ -561,7 +761,7 @@ function DashboardContent() {
             Live yield · 4.50% APY
           </p>
           <p className="font-mono-tabular mt-2.5 text-[28px] font-bold tracking-tight text-[#1F3D33]">
-            +${formatUsdc(totalAccruedYield, 4)}
+            +${formatUsdc(totalAccruedYield, 6)}
           </p>
         </div>
 
@@ -601,13 +801,67 @@ function DashboardContent() {
         </button>
       </section>
 
-      {/* Recent Invoices Ledger */}
+      {/* Persistent Invoice Ledger */}
       <section className="space-y-4">
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-          <h2 className="font-display text-[20px] font-bold tracking-[-0.02em] text-[#0B0F0D]">
-            Recent Invoices
-          </h2>
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="font-display text-[20px] font-bold tracking-[-0.02em] text-[#0B0F0D]">
+              Invoices
+            </h2>
+            <div className="inline-flex rounded-[10px] border border-[#E3EAE6] bg-white p-0.5">
+              <button
+                type="button"
+                onClick={() => setRoleTab("issued")}
+                className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
+                  roleTab === "issued"
+                    ? "bg-[#1F3D33] text-[#F8FAF9]"
+                    : "text-[#4B5E56] hover:text-[#0B0F0D]"
+                }`}
+              >
+                Issued by Me ({issuedInvoices.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRoleTab("paid")}
+                className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
+                  roleTab === "paid"
+                    ? "bg-[#1F3D33] text-[#F8FAF9]"
+                    : "text-[#4B5E56] hover:text-[#0B0F0D]"
+                }`}
+              >
+                Paid by Me ({paidInvoices.length})
+              </button>
+            </div>
+          </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={backupInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={(e) => void handleImportBackup(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={handleExportBackup}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCE5DF] bg-white px-2.5 text-xs font-medium text-[#4B5E56] transition-colors hover:bg-[#F1F5F3] hover:text-[#0B0F0D]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export Key Backup (.json)
+            </button>
+            <button
+              type="button"
+              onClick={() => backupInputRef.current?.click()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCE5DF] bg-white px-2.5 text-xs font-medium text-[#4B5E56] transition-colors hover:bg-[#F1F5F3] hover:text-[#0B0F0D]"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Import Backup (.json)
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             {FILTER_OPTIONS.map((filter) => (
               <button
@@ -623,19 +877,19 @@ function DashboardContent() {
                 {filter}
               </button>
             ))}
-            <button
-              type="button"
-              onClick={() => void loadInvoices()}
-              disabled={isLoadingList}
-              aria-label="Refresh invoices"
-              className="ml-1 inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCE5DF] bg-white px-2.5 text-xs font-medium text-[#4B5E56] transition-colors hover:bg-[#F1F5F3] hover:text-[#0B0F0D]"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isLoadingList ? "animate-spin" : ""}`}
-              />
-              Sync
-            </button>
           </div>
+          <button
+            type="button"
+            onClick={() => void loadInvoices()}
+            disabled={isLoadingList}
+            aria-label="Refresh invoices"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCE5DF] bg-white px-2.5 text-xs font-medium text-[#4B5E56] transition-colors hover:bg-[#F1F5F3] hover:text-[#0B0F0D]"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${isLoadingList ? "animate-spin" : ""}`}
+            />
+            Sync
+          </button>
         </div>
 
         {isLoadingList && invoices.length === 0 ? (
@@ -646,19 +900,23 @@ function DashboardContent() {
         ) : filteredInvoices.length === 0 ? (
           <div className="rounded-2xl border border-[#E3EAE6] bg-white p-12 text-center">
             <p className="font-display text-base font-bold text-[#0B0F0D]">
-              No invoices yet
+              {roleTab === "paid" ? "No paid invoices yet" : "No invoices yet"}
             </p>
             <p className="mt-1.5 text-sm text-[#4B5E56]">
-              Create your first encrypted invoice to get started.
+              {roleTab === "paid"
+                ? "Invoices funded by this wallet appear here automatically."
+                : "Create your first encrypted invoice to get started."}
             </p>
-            <button
-              type="button"
-              onClick={openCreateModal}
-              className="mt-5 inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] bg-[#A8E6C1] px-5 text-xs font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90"
-            >
-              Create Invoice
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
+            {roleTab === "issued" && (
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="mt-5 inline-flex h-10 items-center justify-center gap-1.5 rounded-[10px] bg-[#A8E6C1] px-5 text-xs font-semibold text-[#0B0F0D] transition-opacity hover:opacity-90"
+              >
+                Create Invoice
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-hidden rounded-2xl border border-[#E3EAE6] bg-white">
@@ -668,7 +926,9 @@ function DashboardContent() {
                 <thead>
                   <tr className="border-b border-[#E3EAE6] text-xs font-medium text-[#4B5E56]">
                     <th className="px-6 py-3.5">Invoice</th>
-                    <th className="px-6 py-3.5">Client</th>
+                    <th className="px-6 py-3.5">
+                      {roleTab === "issued" ? "Client" : "Freelancer"}
+                    </th>
                     <th className="px-6 py-3.5 text-right">Amount</th>
                     <th className="px-6 py-3.5 text-right">Status</th>
                   </tr>
@@ -676,39 +936,105 @@ function DashboardContent() {
                 <tbody className="divide-y divide-[#E3EAE6]">
                   {filteredInvoices.map((item) => {
                     const status = item.onChain ? item.onChain.status : null;
+                    const liveYield = getLiveItemYield(item);
                     const payHref = item.localKey
                       ? `/pay/${item.stored.invoiceId}#key=${item.localKey}`
                       : `/pay/${item.stored.invoiceId}`;
                     const displayTitle =
                       item.decrypted?.title ??
                       `Encrypted invoice #${item.stored.invoiceId}`;
-                    const displayClient = item.decrypted?.clientLabel ?? "Private";
+                    const counterpartyLabel =
+                      roleTab === "issued"
+                        ? item.decrypted?.clientLabel ??
+                          (item.onChain?.client
+                            ? truncateAddress(item.onChain.client, 5, 4)
+                            : "Private")
+                        : item.onChain
+                        ? truncateAddress(item.onChain.freelancer, 5, 4)
+                        : "Private";
+                    const isUnlocking = unlockingId === item.stored.invoiceId;
+                    const needsKey = !item.localKey;
 
                     return (
                       <tr
                         key={item.stored.invoiceId}
-                        onClick={() => router.push(payHref)}
+                        onClick={() => {
+                          if (!isUnlocking) {
+                            router.push(payHref);
+                          }
+                        }}
                         className="cursor-pointer transition-colors hover:bg-[#F8FAF9]"
                       >
                         <td className="px-6 py-4">
-                          <Link
-                            href={payHref}
-                            onClick={(e) => e.stopPropagation()}
-                            className="font-semibold text-[#0B0F0D] hover:underline"
-                          >
-                            {displayTitle}
-                          </Link>
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <Link
+                              href={payHref}
+                              onClick={(e) => e.stopPropagation()}
+                              className="font-semibold text-[#0B0F0D] hover:underline"
+                            >
+                              {displayTitle}
+                            </Link>
+                            {needsKey && !isUnlocking && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setUnlockingId(item.stored.invoiceId);
+                                  setUnlockInput("");
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#DFC4D2] bg-[#F9EFF4] px-2 py-0.5 text-[11px] font-medium text-[#806172] hover:bg-[#F3E3EC]"
+                              >
+                                <KeyRound className="h-3 w-3" />
+                                Paste #key= to Unlock
+                              </button>
+                            )}
+                          </div>
                           <p className="font-mono-tabular mt-0.5 text-xs text-[#6B7E76]">
                             #{item.stored.invoiceId}
                           </p>
+                          {isUnlocking && (
+                            <form
+                              onSubmit={(e) => void handleUnlockRow(item, e)}
+                              onClick={(e) => e.stopPropagation()}
+                              className="mt-2.5 flex items-center gap-2"
+                            >
+                              <input
+                                type="text"
+                                value={unlockInput}
+                                onChange={(e) => setUnlockInput(e.target.value)}
+                                placeholder="Paste #key=... or full link"
+                                className="h-8 flex-1 rounded-lg border border-[#DCE5DF] bg-[#F8FAF9] px-2.5 text-xs text-[#0B0F0D] focus:border-[#1F3D33] focus:bg-white focus:outline-none"
+                              />
+                              <button
+                                type="submit"
+                                className="inline-flex h-8 items-center rounded-lg bg-[#A8E6C1] px-3 text-xs font-semibold text-[#0B0F0D]"
+                              >
+                                Unlock
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setUnlockingId(null)}
+                                className="inline-flex h-8 items-center rounded-lg border border-[#DCE5DF] bg-white px-2.5 text-xs text-[#4B5E56]"
+                              >
+                                Cancel
+                              </button>
+                            </form>
+                          )}
                         </td>
                         <td className="px-6 py-4 text-[#4B5E56]">
-                          {displayClient}
+                          {counterpartyLabel}
                         </td>
-                        <td className="font-mono-tabular px-6 py-4 text-right font-semibold text-[#0B0F0D]">
-                          {item.onChain
-                            ? `$${formatUsdc(item.onChain.amount)}`
-                            : "--"}
+                        <td className="font-mono-tabular px-6 py-4 text-right">
+                          <span className="font-semibold text-[#0B0F0D]">
+                            {item.onChain
+                              ? `$${formatUsdc(item.onChain.amount)}`
+                              : "--"}
+                          </span>
+                          {liveYield > BigInt(0) && (
+                            <p className="text-[11px] font-medium text-[#1F3D33]">
+                              +${formatUsdc(liveYield, 6)}
+                            </p>
+                          )}
                         </td>
                         <td className="px-6 py-4 text-right">
                           <span
@@ -730,42 +1056,91 @@ function DashboardContent() {
             <div className="divide-y divide-[#E3EAE6] sm:hidden">
               {filteredInvoices.map((item) => {
                 const status = item.onChain ? item.onChain.status : null;
+                const liveYield = getLiveItemYield(item);
                 const payHref = item.localKey
                   ? `/pay/${item.stored.invoiceId}#key=${item.localKey}`
                   : `/pay/${item.stored.invoiceId}`;
                 const displayTitle =
-                  item.decrypted?.title ?? `Invoice #${item.stored.invoiceId}`;
+                  item.decrypted?.title ??
+                  `Encrypted invoice #${item.stored.invoiceId}`;
                 const displaySub = item.decrypted?.clientLabel
                   ? `${item.decrypted.clientLabel} · #${item.stored.invoiceId}`
                   : `#${item.stored.invoiceId}`;
+                const isUnlocking = unlockingId === item.stored.invoiceId;
+                const needsKey = !item.localKey;
 
                 return (
-                  <Link
-                    key={item.stored.invoiceId}
-                    href={payHref}
-                    className="block px-5 py-4 transition-colors hover:bg-[#F8FAF9]"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <p className="truncate text-sm font-semibold text-[#0B0F0D]">
-                        {displayTitle}
-                      </p>
-                      <span
-                        className={`inline-block shrink-0 rounded-lg border px-2 py-0.5 text-xs font-medium ${statusBadgeClass(
-                          status
-                        )}`}
+                  <div key={item.stored.invoiceId} className="px-5 py-4">
+                    <Link href={payHref} className="block">
+                      <div className="flex items-start justify-between gap-3">
+                        <p className="truncate text-sm font-semibold text-[#0B0F0D]">
+                          {displayTitle}
+                        </p>
+                        <span
+                          className={`inline-block shrink-0 rounded-lg border px-2 py-0.5 text-xs font-medium ${statusBadgeClass(
+                            status
+                          )}`}
+                        >
+                          {status !== null ? statusLabel(status) : "Indexing"}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex items-center justify-between text-xs">
+                        <span className="text-[#4B5E56]">{displaySub}</span>
+                        <span className="font-mono-tabular font-semibold text-[#0B0F0D]">
+                          {item.onChain
+                            ? `$${formatUsdc(item.onChain.amount)}`
+                            : "--"}
+                          {liveYield > BigInt(0) && (
+                            <span className="ml-1.5 font-medium text-[#1F3D33]">
+                              (+${formatUsdc(liveYield, 6)})
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    </Link>
+
+                    {needsKey && !isUnlocking && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUnlockingId(item.stored.invoiceId);
+                          setUnlockInput("");
+                        }}
+                        className="mt-2.5 inline-flex items-center gap-1 rounded-lg border border-[#DFC4D2] bg-[#F9EFF4] px-2.5 py-1 text-[11px] font-medium text-[#806172]"
                       >
-                        {status !== null ? statusLabel(status) : "Indexing"}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 flex items-center justify-between text-xs">
-                      <span className="text-[#4B5E56]">{displaySub}</span>
-                      <span className="font-mono-tabular font-semibold text-[#0B0F0D]">
-                        {item.onChain
-                          ? `$${formatUsdc(item.onChain.amount)}`
-                          : "--"}
-                      </span>
-                    </div>
-                  </Link>
+                        <KeyRound className="h-3 w-3" />
+                        Paste #key= to Unlock
+                      </button>
+                    )}
+
+                    {isUnlocking && (
+                      <form
+                        onSubmit={(e) => void handleUnlockRow(item, e)}
+                        className="mt-2.5 flex items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          value={unlockInput}
+                          onChange={(e) => setUnlockInput(e.target.value)}
+                          placeholder="Paste #key=... or full link"
+                          className="h-8 flex-1 rounded-lg border border-[#DCE5DF] bg-[#F8FAF9] px-2.5 text-xs text-[#0B0F0D] focus:border-[#1F3D33] focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="inline-flex h-8 items-center rounded-lg bg-[#A8E6C1] px-3 text-xs font-semibold text-[#0B0F0D]"
+                        >
+                          Unlock
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setUnlockingId(null)}
+                          className="inline-flex h-8 items-center rounded-lg border border-[#DCE5DF] bg-white px-2.5 text-xs text-[#4B5E56]"
+                        >
+                          Cancel
+                        </button>
+                      </form>
+                    )}
+                  </div>
                 );
               })}
             </div>

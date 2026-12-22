@@ -133,10 +133,10 @@ export function AppChrome({
   };
 
   return (
-    <div className="min-h-dvh bg-[#F8FAF9] text-[#0B0F0D]">
+    <div className="min-h-dvh bg-[#F8FAF9] text-[#0B0F0D] print:bg-white">
       {/* Desktop Obsidian Left Sidebar (Hidden on focused checkout /pay/[id]) */}
       {!focusedCheckout && (
-        <aside className="fixed inset-y-0 left-0 z-30 hidden w-[240px] flex-col bg-[#0B0F0D] px-4 py-6 text-[#F8FAF9] lg:flex">
+        <aside className="no-print fixed inset-y-0 left-0 z-30 hidden w-[240px] flex-col bg-[#0B0F0D] px-4 py-6 text-[#F8FAF9] lg:flex">
           <Link href="/" className="flex items-center gap-2.5 px-2.5">
             <img
               src="/brand/kovavault-mark.svg"
@@ -196,12 +196,12 @@ export function AppChrome({
 
       {/* Main Column */}
       <div
-        className={`flex min-h-dvh flex-col ${
+        className={`flex min-h-dvh flex-col print:pl-0 ${
           focusedCheckout ? "" : "lg:pl-[240px]"
         }`}
       >
         {/* Mobile Top Bar (< lg) */}
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-[#1E2B25] bg-[#0B0F0D] px-4 text-[#F8FAF9] lg:hidden">
+        <header className="no-print sticky top-0 z-20 flex h-14 items-center justify-between border-b border-[#1E2B25] bg-[#0B0F0D] px-4 text-[#F8FAF9] lg:hidden">
           <Link href="/" className="flex items-center gap-2">
             <img
               src="/brand/kovavault-mark.svg"
@@ -238,7 +238,7 @@ export function AppChrome({
         </header>
 
         {/* Desktop Top Utility Bar (>= lg) */}
-        <header className="sticky top-0 z-20 hidden h-[68px] items-center justify-between border-b border-[#E3EAE6] bg-[#F8FAF9]/90 px-10 backdrop-blur-sm lg:flex">
+        <header className="no-print sticky top-0 z-20 hidden h-[68px] items-center justify-between border-b border-[#E3EAE6] bg-[#F8FAF9]/90 px-10 backdrop-blur-sm lg:flex">
           {focusedCheckout ? (
             <Link href="/" className="flex items-center gap-2.5">
               <img
@@ -261,7 +261,7 @@ export function AppChrome({
 
         {/* Workspace Content */}
         <main
-          className={`mx-auto flex w-full flex-1 flex-col px-5 py-8 sm:px-10 sm:py-10 lg:py-12 ${
+          className={`mx-auto flex w-full flex-1 flex-col px-5 py-8 sm:px-10 sm:py-10 lg:py-12 print:max-w-none print:p-0 ${
             focusedCheckout ? "max-w-[980px]" : "max-w-[1040px]"
           }`}
         >
@@ -271,7 +271,7 @@ export function AppChrome({
 
       {/* Mobile Slide-Over Obsidian Drawer */}
       {drawerOpen && (
-        <div className="fixed inset-x-0 top-14 bottom-0 z-40 flex flex-col bg-[#0B0F0D] p-5 text-[#F8FAF9] lg:hidden">
+        <div className="no-print fixed inset-x-0 top-14 bottom-0 z-40 flex flex-col bg-[#0B0F0D] p-5 text-[#F8FAF9] lg:hidden">
           <nav className="flex flex-col gap-1.5">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -382,7 +382,7 @@ export function AppChrome({
       {toast && (
         <div
           role="status"
-          className="fixed right-4 bottom-4 left-4 z-50 flex items-start gap-3 rounded-xl border border-[#E3EAE6] bg-white p-4 shadow-[0_10px_30px_rgba(11,15,13,0.10)] sm:right-6 sm:bottom-6 sm:left-auto sm:max-w-[400px]"
+          className="no-print fixed right-4 bottom-4 left-4 z-50 flex items-start gap-3 rounded-xl border border-[#E3EAE6] bg-white p-4 shadow-[0_10px_30px_rgba(11,15,13,0.10)] sm:right-6 sm:bottom-6 sm:left-auto sm:max-w-[400px]"
         >
           <span
             className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${

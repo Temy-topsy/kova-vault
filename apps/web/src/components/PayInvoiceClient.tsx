@@ -6,11 +6,15 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Check,
+  ChevronDown,
   Clock,
+  Copy,
   ExternalLink,
   Loader2,
   PackageCheck,
+  Printer,
   RefreshCw,
+  ShieldCheck,
 } from "lucide-react";
 import { useWallet } from "@/components/WalletProvider";
 import {
@@ -29,6 +33,7 @@ import {
   YIELD_VAULT_CONTRACT_ID,
   ZERO_HASH_HEX,
   bytesToHex,
+  computeLiveYieldStroops,
   createEscrowClient,
   fetchOnChainInvoice,
   fetchPreviewWithdraw,
@@ -120,6 +125,8 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
     null
   );
   const [lastTxHash, setLastTxHash] = useState<string | null>(null);
+  const [zkOpen, setZkOpen] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
 
   const loadInvoiceData = useCallback(
     async (options: { silent?: boolean; overrideKey?: string } = {}) => {
@@ -722,33 +729,95 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
     currentStatus === InvoiceStatus.Funded ||
     currentStatus === InvoiceStatus.Delivered;
 
+  const liveYieldStroops =
+    onChainInvoice && isActiveEscrow
+      ? (() => {
+          const calculated = computeLiveYieldStroops(
+            onChainInvoice.amount,
+            onChainInvoice.funded_at,
+            nowSecs
+          );
+          return calculated > accruedYield ? calculated : accruedYield;
+        })()
+      : BigInt(0);
+
+  const canDownloadReceipt = Boolean(
+    onChainInvoice &&
+      (currentStatus === InvoiceStatus.Funded ||
+        currentStatus === InvoiceStatus.Delivered ||
+        currentStatus === InvoiceStatus.Released ||
+        currentStatus === InvoiceStatus.Refunded)
+  );
+
+  const handleCopyZkValue = async (field: string, value: string) => {
+    await navigator.clipboard.writeText(value);
+    setCopiedField(field);
+    setTimeout(() => setCopiedField(null), 1_800);
+  };
+
   const hasMobileActions = Boolean(
     onChainInvoice &&
       !isTampered &&
       (currentStatus === InvoiceStatus.Created || isActiveEscrow)
   );
 
-  return (
-    <div className={`space-y-6 ${hasMobileActions ? "pb-32 lg:pb-0" : ""}`}>
-      {/* Subtle Top Back Link */}
-      <div className="flex items-center justify-between">
-        <Link
-          href="/dashboard"
-          className="inline-flex items-center gap-1.5 text-sm font-medium text-[#4B5E56] transition-colors hover:text-[#0B0F0D]"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          Back to dashboard
-        </Link>
+  const receiptPrincipal = onChainInvoice ? onChainInvoice.amount : BigInt(0);
+  const receiptYield =
+    onChainInvoice &&
+    (currentStatus === InvoiceStatus.Funded ||
+      currentStatus === InvoiceStatus.Delivered)
+      ? liveYieldStroops
+      : onChainInvoice &&
+        (currentStatus === InvoiceStatus.Released ||
+          currentStatus === InvoiceStatus.Refunded) &&
+        onChainInvoice.funded_at > BigInt(0)
+      ? computeLiveYieldStroops(
+          onChainInvoice.amount,
+          onChainInvoice.funded_at,
+          nowSecs
+        )
+      : BigInt(0);
+  const receiptTotal = receiptPrincipal + receiptYield;
+  const receiptProofUrl = lastTxHash
+    ? stellarExpertTxUrl(lastTxHash)
+    : stellarExpertContractUrl(ESCROW_CONTRACT_ID);
 
-        <button
-          type="button"
-          onClick={() => void loadInvoiceData()}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCE5DF] bg-white px-3 text-xs font-medium text-[#4B5E56] hover:bg-[#F1F5F3] hover:text-[#0B0F0D]"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          Refresh
-        </button>
-      </div>
+  return (
+    <>
+      <div
+        className={`no-print space-y-6 ${hasMobileActions ? "pb-32 lg:pb-0" : ""}`}
+      >
+        {/* Subtle Top Back Link & Utility Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Link
+            href="/dashboard"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#4B5E56] transition-colors hover:text-[#0B0F0D]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to dashboard
+          </Link>
+
+          <div className="flex items-center gap-2">
+            {canDownloadReceipt && (
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCE5DF] bg-white px-3 text-xs font-medium text-[#0B0F0D] hover:bg-[#F1F5F3]"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Download Receipt (PDF)
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadInvoiceData()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#DCE5DF] bg-white px-3 text-xs font-medium text-[#4B5E56] hover:bg-[#F1F5F3] hover:text-[#0B0F0D]"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Refresh
+            </button>
+          </div>
+        </div>
 
       {/* Main 2-Column Stripe Checkout Layout */}
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-[1fr_360px]">
@@ -1170,6 +1239,198 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
                 </div>
               )}
             </dl>
+
+            {/* Collapsible Zero-Knowledge Inspector */}
+            <div className="mt-4 border-t border-[#E3EAE6] pt-4">
+              <button
+                type="button"
+                aria-expanded={zkOpen}
+                onClick={() => setZkOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between text-left text-xs font-semibold text-[#1F3D33] hover:text-[#0B0F0D]"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <ShieldCheck className="h-4 w-4" />
+                  Verify Zero-Knowledge Privacy (What the Server Sees)
+                </span>
+                <ChevronDown
+                  className={`h-4 w-4 transition-transform ${
+                    zkOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {zkOpen && (
+                <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {/* Panel 1: Raw Server Blob */}
+                  <div className="rounded-xl border border-[#E3EAE6] bg-[#F8FAF9] p-4">
+                    <p className="text-xs font-semibold text-[#0B0F0D]">
+                      Raw Server Blob (Upstash Redis)
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#4B5E56]">
+                      Unreadable AES-256-GCM ciphertext stored off-chain.
+                    </p>
+
+                    {storedInvoice ? (
+                      <div className="font-mono-tabular mt-3 space-y-2.5 text-[11px]">
+                        <div>
+                          <div className="flex items-center justify-between text-[#4B5E56]">
+                            <span className="font-sans">ciphertext</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyZkValue(
+                                  "ciphertext",
+                                  storedInvoice.ciphertext
+                                )
+                              }
+                              className="inline-flex items-center gap-1 font-sans text-[#1F3D33] hover:underline"
+                            >
+                              {copiedField === "ciphertext" ? (
+                                <Check className="h-3 w-3" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                              {copiedField === "ciphertext" ? "Copied" : "Copy"}
+                            </button>
+                          </div>
+                          <p className="mt-0.5 break-all text-[#0B0F0D]">
+                            {truncateAddress(storedInvoice.ciphertext, 18, 12)}
+                          </p>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between text-[#4B5E56]">
+                            <span className="font-sans">iv</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCopyZkValue("iv", storedInvoice.iv)
+                              }
+                              className="inline-flex items-center gap-1 font-sans text-[#1F3D33] hover:underline"
+                            >
+                              {copiedField === "iv" ? (
+                                <Check className="h-3 w-3" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                              {copiedField === "iv" ? "Copied" : "Copy"}
+                            </button>
+                          </div>
+                          <p className="mt-0.5 break-all text-[#0B0F0D]">
+                            {storedInvoice.iv}
+                          </p>
+                        </div>
+
+                        {storedInvoice.deliveryCiphertext &&
+                          storedInvoice.deliveryIv && (
+                            <div>
+                              <div className="flex items-center justify-between text-[#4B5E56]">
+                                <span className="font-sans">
+                                  deliveryCiphertext
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyZkValue(
+                                      "deliveryCiphertext",
+                                      storedInvoice.deliveryCiphertext ?? ""
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 font-sans text-[#1F3D33] hover:underline"
+                                >
+                                  {copiedField === "deliveryCiphertext" ? (
+                                    <Check className="h-3 w-3" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  {copiedField === "deliveryCiphertext"
+                                    ? "Copied"
+                                    : "Copy"}
+                                </button>
+                              </div>
+                              <p className="mt-0.5 break-all text-[#0B0F0D]">
+                                {truncateAddress(
+                                  storedInvoice.deliveryCiphertext,
+                                  18,
+                                  12
+                                )}
+                              </p>
+                            </div>
+                          )}
+                      </div>
+                    ) : (
+                      <p className="mt-3 text-xs text-[#6B7E76]">
+                        No server blob available.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Panel 2: On-Chain Commitment */}
+                  <div className="rounded-xl border border-[#E3EAE6] bg-[#F8FAF9] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#0B0F0D]">
+                        On-Chain Commitment (Soroban)
+                      </p>
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                          commitmentVerified === true
+                            ? "bg-[#E8F7EE] text-[#1F3D33]"
+                            : commitmentVerified === false
+                            ? "bg-[#F9EFF4] text-[#806172]"
+                            : "bg-[#EEF3F0] text-[#4B5E56]"
+                        }`}
+                      >
+                        {commitmentVerified === true
+                          ? "Parity verified"
+                          : commitmentVerified === false
+                          ? "Mismatch"
+                          : "Pending"}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[#4B5E56]">
+                      Live SHA-256 digests read from Stellar Testnet.
+                    </p>
+
+                    <div className="font-mono-tabular mt-3 space-y-2.5 text-[11px]">
+                      <div>
+                        <span className="font-sans text-[#4B5E56]">
+                          commitment_hash
+                        </span>
+                        <p className="mt-0.5 break-all text-[#0B0F0D]">
+                          {onChainInvoice
+                            ? bytesToHex(onChainInvoice.metadata_hash)
+                            : storedInvoice?.metadataHashHex ?? "--"}
+                        </p>
+                      </div>
+
+                      {hasOnChainDeliveryHash && (
+                        <div>
+                          <div className="flex items-center justify-between">
+                            <span className="font-sans text-[#4B5E56]">
+                              delivery_hash
+                            </span>
+                            {deliveryVerified !== null && (
+                              <span
+                                className={`font-sans font-medium ${
+                                  deliveryVerified
+                                    ? "text-[#1F3D33]"
+                                    : "text-[#806172]"
+                                }`}
+                              >
+                                {deliveryVerified ? "Verified" : "Mismatch"}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-0.5 break-all text-[#0B0F0D]">
+                            {onChainDeliveryHex}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
           </section>
         </div>
 
@@ -1188,7 +1449,8 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
                   Live yield · 4.50% APY
                 </p>
                 <p className="font-mono-tabular mt-1.5 text-[28px] font-bold tracking-tight text-[#1F3D33]">
-                  +${formatUsdc(accruedYield, 4)}
+                  +${formatUsdc(liveYieldStroops, 6)}{" "}
+                  <span className="text-sm font-medium">USDC</span>
                 </p>
                 <p className="text-xs text-[#6B7E76]">
                   Earning on ${formatUsdc(onChainInvoice.amount)} locked
@@ -1502,6 +1764,127 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
           )}
         </div>
       )}
-    </div>
+      </div>
+
+      {/* Dedicated Printable Swiss-Ledger Audit Receipt */}
+      {onChainInvoice && (
+        <article className="print-only-receipt hidden print:block">
+          <div className="border-b-2 border-[#0B0F0D] pb-4">
+            <div className="flex items-baseline justify-between">
+              <h1 className="font-display text-2xl font-bold tracking-tight text-[#0B0F0D]">
+                KovaVault Audit Receipt
+              </h1>
+              <span className="font-mono-tabular text-xs text-[#4B5E56]">
+                Generated {new Date().toISOString()}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-[#4B5E56]">
+              Stellar Testnet Escrow &amp; Yield Settlement Record
+            </p>
+          </div>
+
+          <div className="mt-6 grid grid-cols-2 gap-6 border-b border-[#E3EAE6] pb-6 text-sm">
+            <div>
+              <p className="text-xs font-medium text-[#4B5E56]">Invoice ID</p>
+              <p className="font-mono-tabular mt-1 font-bold text-[#0B0F0D]">
+                #{invoiceId}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs font-medium text-[#4B5E56]">
+                On-Chain Status
+              </p>
+              <p className="mt-1 font-bold text-[#0B0F0D]">
+                {statusLabel(onChainInvoice.status)}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-6 border-b border-[#E3EAE6] pb-6">
+            <p className="text-xs font-medium text-[#4B5E56]">
+              Invoice Title &amp; Scope
+            </p>
+            <h2 className="font-display mt-1 text-lg font-bold text-[#0B0F0D]">
+              {decryptedPayload
+                ? decryptedPayload.title
+                : "Encrypted / Key Not Provided"}
+            </h2>
+            <p className="mt-2 whitespace-pre-wrap text-sm leading-[1.6] text-[#0B0F0D]">
+              {decryptedPayload
+                ? decryptedPayload.description
+                : "Decryption key (#key=) was not present when generating this receipt."}
+            </p>
+          </div>
+
+          <div className="mt-6 grid grid-cols-1 gap-4 border-b border-[#E3EAE6] pb-6 text-xs">
+            <div>
+              <p className="font-medium text-[#4B5E56]">Freelancer Address</p>
+              <p className="font-mono-tabular mt-0.5 break-all text-[#0B0F0D]">
+                {onChainInvoice.freelancer}
+              </p>
+            </div>
+            <div>
+              <p className="font-medium text-[#4B5E56]">Client Address</p>
+              <p className="font-mono-tabular mt-0.5 break-all text-[#0B0F0D]">
+                {onChainInvoice.client ?? "Unfunded"}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-6 border-b border-[#E3EAE6] pb-6 text-sm">
+            <div className="flex justify-between py-1.5">
+              <span className="text-[#4B5E56]">Principal</span>
+              <span className="font-mono-tabular font-semibold text-[#0B0F0D]">
+                ${formatUsdc(receiptPrincipal)} USDC
+              </span>
+            </div>
+            <div className="flex justify-between py-1.5">
+              <span className="text-[#4B5E56]">
+                Accrued / Settled Yield (4.50% APY)
+              </span>
+              <span className="font-mono-tabular font-semibold text-[#1F3D33]">
+                +${formatUsdc(receiptYield, 6)} USDC
+              </span>
+            </div>
+            <div className="mt-2 flex justify-between border-t border-[#E3EAE6] pt-2.5 text-base font-bold">
+              <span>Total</span>
+              <span className="font-mono-tabular text-[#0B0F0D]">
+                ${formatUsdc(receiptTotal, 6)} USDC
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-6 space-y-3 text-xs">
+            <div>
+              <p className="font-medium text-[#4B5E56]">
+                On-Chain Commitment Hash (SHA-256)
+              </p>
+              <p className="font-mono-tabular mt-0.5 break-all text-[#0B0F0D]">
+                {bytesToHex(onChainInvoice.metadata_hash)}
+              </p>
+            </div>
+            {hasOnChainDeliveryHash && (
+              <div>
+                <p className="font-medium text-[#4B5E56]">
+                  On-Chain Delivery Hash (SHA-256)
+                </p>
+                <p className="font-mono-tabular mt-0.5 break-all text-[#0B0F0D]">
+                  {onChainDeliveryHex}
+                </p>
+              </div>
+            )}
+            <div>
+              <p className="font-medium text-[#4B5E56]">Stellar Explorer</p>
+              <a
+                href={receiptProofUrl}
+                className="font-mono-tabular mt-0.5 block break-all text-[#1F3D33] underline"
+              >
+                {receiptProofUrl}
+              </a>
+            </div>
+          </div>
+        </article>
+      )}
+    </>
   );
 }

@@ -321,6 +321,43 @@ export default function AdminArbiterPage() {
         </p>
       )}
 
+      {/* Multisig Governance & Zero-Knowledge Architecture Callout */}
+      <section className="rounded-2xl border border-[#E3EAE6] bg-white p-6">
+        <h2 className="font-display text-base font-bold text-[#0B0F0D]">
+          Governance &amp; Security Architecture
+        </h2>
+        <div className="mt-4 grid grid-cols-1 gap-4 text-xs leading-[1.6] text-[#4B5E56] sm:grid-cols-3">
+          <div className="rounded-xl border border-[#E3EAE6] bg-[#F8FAF9] p-4">
+            <p className="font-semibold text-[#0B0F0D]">Testnet Verification</p>
+            <p className="mt-1">
+              Uses a single arbiter key (
+              <span className="font-mono-tabular">
+                {truncateAddress(ADMIN_PUBLIC_KEY, 5, 4)}
+              </span>
+              ) for rapid hackathon testing.
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#E3EAE6] bg-[#F8FAF9] p-4">
+            <p className="font-semibold text-[#0B0F0D]">Mainnet Multisig Path</p>
+            <p className="mt-1">
+              In production, <span className="font-mono-tabular">Config.admin</span> is
+              configured as a Stellar native m-of-n multisig account (via protocol{" "}
+              <span className="font-mono-tabular">SetOptions</span> thresholds) so
+              no single party can unilaterally release or refund disputed funds.
+            </p>
+          </div>
+          <div className="rounded-xl border border-[#E3EAE6] bg-[#F8FAF9] p-4">
+            <p className="font-semibold text-[#0B0F0D]">Zero-Knowledge Isolation</p>
+            <p className="mt-1">
+              Even the arbiter cannot read invoice titles or delivery notes unless
+              a party explicitly shares the{" "}
+              <span className="font-mono-tabular">#key=</span> out-of-band during a
+              dispute.
+            </p>
+          </div>
+        </div>
+      </section>
+
       {/* Collapsible Settled Audit Log */}
       <section className="overflow-hidden rounded-2xl border border-[#E3EAE6] bg-white">
         <div className="flex items-center justify-between px-6 py-4">

@@ -32,7 +32,7 @@ export const STELLAR_RPC_URL =
 
 export const ESCROW_CONTRACT_ID =
   process.env.NEXT_PUBLIC_ESCROW_CONTRACT_ID ??
-  "CCKXPGUDG4TWOP5MCMK3WIUMBJ3MHLQZMH5ITSK4Z5SQUJTGMW4ASGPL";
+  "CA34GNIIVU3AH23HORAZ5RTQ5VSTTVQBM2C4D3S3V5BPBFME3DQMUBK6";
 
 export const YIELD_VAULT_CONTRACT_ID =
   process.env.NEXT_PUBLIC_YIELD_VAULT_CONTRACT_ID ??
@@ -64,6 +64,30 @@ export const ALLOWED_SPONSOR_CONTRACTS: ReadonlySet<string> = new Set([
 export const USDC_DECIMALS = 7;
 export const USDC_SCALE = BigInt(10_000_000);
 export const VAULT_APY_BPS = 450; // 4.50% APY
+export const SECONDS_PER_YEAR = BigInt(31_536_000);
+
+/**
+ * Computes deterministic 4.50% APY yield accrued in 7-decimal USDC stroops
+ * from `fundedAtSecs` up to `nowSecs`.
+ */
+export function computeLiveYieldStroops(
+  principalStroops: bigint,
+  fundedAtSecs: bigint,
+  nowSecs: number
+): bigint {
+  if (principalStroops <= BigInt(0) || fundedAtSecs <= BigInt(0)) {
+    return BigInt(0);
+  }
+  const nowBig = BigInt(Math.floor(nowSecs));
+  if (nowBig <= fundedAtSecs) {
+    return BigInt(0);
+  }
+  const elapsed = nowBig - fundedAtSecs;
+  return (
+    (principalStroops * BigInt(VAULT_APY_BPS) * elapsed) /
+    (BigInt(10_000) * SECONDS_PER_YEAR)
+  );
+}
 
 export type ContractClientOverrides = Partial<
   Pick<ContractClientOptions, "publicKey" | "signTransaction" | "signAuthEntry">
