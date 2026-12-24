@@ -67,6 +67,19 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     setToast(null);
   }, []);
 
+  // Auto-dismiss toasts after a short delay so they don't linger on screen.
+  useEffect(() => {
+    if (!toast) {
+      return;
+    }
+    const durationMs =
+      toast.type === "error" || toast.txHash ? 6_500 : 4_000;
+    const timer = window.setTimeout(() => {
+      setToast(null);
+    }, durationMs);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
   const refreshBalanceFor = useCallback(async (targetAddress: string) => {
     try {
       const balance = await fetchUsdcBalance(targetAddress);
@@ -85,20 +98,23 @@ export function WalletProvider({ children }: { children: ReactNode }) {
 
   // Restore saved local Testnet keypair on mount so judges keep their session across reloads.
   useEffect(() => {
-    try {
-      const savedMode = window.localStorage.getItem(WALLET_MODE_STORAGE_KEY);
-      const savedSecret = window.localStorage.getItem(LOCAL_SECRET_STORAGE_KEY);
-      if (savedMode === "local" && savedSecret) {
-        const kp = Keypair.fromSecret(savedSecret);
-        const pk = kp.publicKey();
-        setLocalSecret(savedSecret);
-        setAddress(pk);
-        setWalletType("local");
-        void refreshBalanceFor(pk);
+    const timer = window.setTimeout(() => {
+      try {
+        const savedMode = window.localStorage.getItem(WALLET_MODE_STORAGE_KEY);
+        const savedSecret = window.localStorage.getItem(LOCAL_SECRET_STORAGE_KEY);
+        if (savedMode === "local" && savedSecret) {
+          const kp = Keypair.fromSecret(savedSecret);
+          const pk = kp.publicKey();
+          setLocalSecret(savedSecret);
+          setAddress(pk);
+          setWalletType("local");
+          void refreshBalanceFor(pk);
+        }
+      } catch {
+        // Ignore invalid localStorage state.
       }
-    } catch {
-      // Ignore invalid localStorage state.
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [refreshBalanceFor]);
 
   const connectFreighter = useCallback(async () => {
@@ -141,7 +157,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         message:
           error instanceof Error
             ? error.message
-            : "Failed to connect Freighter wallet.",
+            : "Failed to connect Stellar wallet.",
       });
     } finally {
       setIsConnecting(false);
@@ -208,7 +224,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const signXdr = useCallback(
     async (transactionXdr: string): Promise<string> => {
       if (!address || !walletType) {
-        throw new Error("Connect Freighter or create a local Testnet keypair first.");
+        throw new Error("Connect Stellar Wallet or create a local Testnet keypair first.");
       }
 
       if (walletType === "local") {

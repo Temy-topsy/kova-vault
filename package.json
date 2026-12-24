@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "demo": "node -e \"const fs=require('fs'),cp=require('child_process');if(!fs.existsSync('apps/web/node_modules')){cp.execSync('npm --prefix apps/web install',{stdio:'inherit'})}\" && npm --prefix apps/web run dev",
+    "test:all": "cargo test --manifest-path contracts/Cargo.toml && node apps/web/src/lib/crypto.test.mjs && npm --prefix apps/web run build",
     "dev": "npm --prefix apps/web run dev",
     "build": "npm --prefix apps/web run build",
     "start": "npm --prefix apps/web run start",

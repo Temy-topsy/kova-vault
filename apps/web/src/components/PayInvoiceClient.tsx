@@ -16,6 +16,10 @@ import {
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
+import {
+  stroopsToUsdcNumber,
+  useCurrency,
+} from "@/components/CurrencyProvider";
 import { useWallet } from "@/components/WalletProvider";
 import {
   decryptDelivery,
@@ -93,6 +97,7 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
     refreshBalance,
     showToast,
   } = useWallet();
+  const { currency, formatEquivalent } = useCurrency();
 
   const [storedInvoice, setStoredInvoice] =
     useState<StoredEncryptedInvoice | null>(null);
@@ -275,7 +280,10 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
   );
 
   useEffect(() => {
-    void loadInvoiceData();
+    const timer = window.setTimeout(() => {
+      void loadInvoiceData();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [loadInvoiceData]);
 
   // Live 1-second timer tick for Funded delivery deadline and Delivered review window.
@@ -440,7 +448,7 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
     if (!address) {
       showToast({
         type: "error",
-        message: "Connect Freighter or create a 1-Click Local Key first.",
+        message: "Connect Stellar Wallet or create a 1-Click Local Key first.",
       });
       return;
     }
@@ -858,6 +866,11 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
                   {onChainInvoice ? `$${formatUsdc(onChainInvoice.amount)}` : "--"}
                 </p>
                 <p className="text-xs text-[#6B7E76]">USDC</p>
+                {onChainInvoice && currency !== "USD" && (
+                  <p className="font-mono-tabular mt-0.5 text-xs text-[#6B7E76]">
+                    ≈ {formatEquivalent(stroopsToUsdcNumber(onChainInvoice.amount))}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1452,10 +1465,21 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
                   +${formatUsdc(liveYieldStroops, 6)}{" "}
                   <span className="text-sm font-medium">USDC</span>
                 </p>
+                {currency !== "USD" && (
+                  <p className="font-mono-tabular mt-0.5 text-xs text-[#6B7E76]">
+                    ≈ +{formatEquivalent(stroopsToUsdcNumber(liveYieldStroops))}
+                  </p>
+                )}
                 <p className="text-xs text-[#6B7E76]">
                   Earning on ${formatUsdc(onChainInvoice.amount)} locked
                 </p>
               </div>
+            )}
+
+            {currency !== "USD" && (
+              <p className="mt-3 text-[11px] text-[#6B7E76]">
+                Indicative FX reference; settles in USDC
+              </p>
             )}
 
             {/* Live Timelock Countdown */}
@@ -1518,7 +1542,7 @@ export function PayInvoiceClient({ invoiceId }: PayInvoiceClientProps) {
                       disabled={isConnecting}
                       className="inline-flex h-11 w-full items-center justify-center rounded-[10px] border border-[#DCE5DF] bg-white px-4 text-sm font-medium text-[#0B0F0D] hover:bg-[#F1F5F3] disabled:opacity-50"
                     >
-                      Connect Freighter
+                      Connect Stellar Wallet
                     </button>
                   </>
                 ) : currentStatus === InvoiceStatus.Created ? (

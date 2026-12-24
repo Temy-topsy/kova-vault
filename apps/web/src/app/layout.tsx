@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { AppShell } from "@/components/AppShell";
+import { CurrencyProvider } from "@/components/CurrencyProvider";
 import { WalletProvider } from "@/components/WalletProvider";
 import "./globals.css";
 
@@ -21,15 +22,17 @@ export default function RootLayout({
   return (
     <html lang="en" className="h-full antialiased">
       <body className="min-h-full flex flex-col bg-[#0B0F0D] text-[#F8FAF9]">
-        <WalletProvider>
-          <Suspense
-            fallback={
-              <div className="min-h-full bg-[#0B0F0D] text-[#F8FAF9]" />
-            }
-          >
-            <AppShell>{children}</AppShell>
-          </Suspense>
-        </WalletProvider>
+        <CurrencyProvider>
+          <WalletProvider>
+            <Suspense
+              fallback={
+                <div className="min-h-full bg-[#0B0F0D] text-[#F8FAF9]" />
+              }
+            >
+              <AppShell>{children}</AppShell>
+            </Suspense>
+          </WalletProvider>
+        </CurrencyProvider>
       </body>
     </html>
   );

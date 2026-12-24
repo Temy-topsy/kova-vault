@@ -14,6 +14,10 @@ import {
   TrendingUp,
   X,
 } from "lucide-react";
+import {
+  DISPLAY_CURRENCIES,
+  useCurrency,
+} from "@/components/CurrencyProvider";
 import { useWallet } from "@/components/WalletProvider";
 import {
   formatUsdc,
@@ -45,6 +49,41 @@ export function AppChrome({
     requestFaucet,
     dismissToast,
   } = useWallet();
+  const { currency, setCurrency } = useCurrency();
+
+  const renderCurrencySwitcher = (dark = false) => (
+    <div
+      role="group"
+      aria-label="Display currency"
+      className={`inline-flex items-center rounded-[10px] border p-0.5 text-[11px] font-medium ${
+        dark
+          ? "border-[#2C3A34] bg-[#111916]"
+          : "border-[#DCE5DF] bg-white"
+      }`}
+    >
+      {DISPLAY_CURRENCIES.map((code) => {
+        const active = currency === code;
+        return (
+          <button
+            key={code}
+            type="button"
+            onClick={() => setCurrency(code)}
+            className={`rounded-lg px-2 py-1 transition-colors ${
+              active
+                ? dark
+                  ? "bg-[#1F3D33] text-[#F8FAF9]"
+                  : "bg-[#1F3D33] text-[#F8FAF9]"
+                : dark
+                ? "text-[#9FB0A8] hover:text-[#F8FAF9]"
+                : "text-[#4B5E56] hover:text-[#0B0F0D]"
+            }`}
+          >
+            {code}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   const navItems = [
     {
@@ -77,7 +116,7 @@ export function AppChrome({
             disabled={isConnecting}
             className="inline-flex h-9 items-center justify-center rounded-[10px] border border-[#DCE5DF] bg-white px-3.5 text-xs font-medium text-[#0B0F0D] transition-colors hover:bg-[#F1F5F3] disabled:opacity-50"
           >
-            Connect Freighter
+            Connect Stellar Wallet
           </button>
           <button
             type="button"
@@ -158,17 +197,15 @@ export function AppChrome({
                 <Link
                   key={item.label}
                   href={item.href}
-                  className={`flex h-11 items-center gap-3 rounded-[10px] px-3 text-sm font-medium transition-colors ${
-                    item.active
-                      ? "bg-[#1F3D33] text-[#F8FAF9]"
-                      : "text-[#9FB0A8] hover:bg-[#141D19] hover:text-[#F8FAF9]"
-                  }`}
+                  className={`flex h-11 items-center gap-3 rounded-[10px] px-3 text-sm font-medium transition-colors ${item.active
+                    ? "bg-[#1F3D33] text-[#F8FAF9]"
+                    : "text-[#9FB0A8] hover:bg-[#141D19] hover:text-[#F8FAF9]"
+                    }`}
                 >
                   <Icon
                     strokeWidth={1.75}
-                    className={`h-4 w-4 ${
-                      item.active ? "text-[#A8E6C1]" : "text-[#7F9189]"
-                    }`}
+                    className={`h-4 w-4 ${item.active ? "text-[#A8E6C1]" : "text-[#7F9189]"
+                      }`}
                   />
                   {item.label}
                 </Link>
@@ -196,9 +233,8 @@ export function AppChrome({
 
       {/* Main Column */}
       <div
-        className={`flex min-h-dvh flex-col print:pl-0 ${
-          focusedCheckout ? "" : "lg:pl-[240px]"
-        }`}
+        className={`flex min-h-dvh flex-col print:pl-0 ${focusedCheckout ? "" : "lg:pl-[240px]"
+          }`}
       >
         {/* Mobile Top Bar (< lg) */}
         <header className="no-print sticky top-0 z-20 flex h-14 items-center justify-between border-b border-[#1E2B25] bg-[#0B0F0D] px-4 text-[#F8FAF9] lg:hidden">
@@ -253,17 +289,19 @@ export function AppChrome({
               </span>
             </Link>
           ) : (
-            <span />
+            renderCurrencySwitcher(false)
           )}
 
-          {renderWalletControls(false)}
+          <div className="flex items-center gap-3">
+            {focusedCheckout && renderCurrencySwitcher(false)}
+            {renderWalletControls(false)}
+          </div>
         </header>
 
         {/* Workspace Content */}
         <main
-          className={`mx-auto flex w-full flex-1 flex-col px-5 py-8 sm:px-10 sm:py-10 lg:py-12 print:max-w-none print:p-0 ${
-            focusedCheckout ? "max-w-[980px]" : "max-w-[1040px]"
-          }`}
+          className={`mx-auto flex w-full flex-1 flex-col px-5 py-8 sm:px-10 sm:py-10 lg:py-12 print:max-w-none print:p-0 ${focusedCheckout ? "max-w-[980px]" : "max-w-[1040px]"
+            }`}
         >
           {children}
         </main>
@@ -280,17 +318,15 @@ export function AppChrome({
                   key={item.label}
                   href={item.href}
                   onClick={() => setDrawerOpen(false)}
-                  className={`flex h-12 items-center gap-3 rounded-[10px] px-3.5 text-base font-medium ${
-                    item.active
-                      ? "bg-[#1F3D33] text-[#F8FAF9]"
-                      : "text-[#9FB0A8] hover:text-[#F8FAF9]"
-                  }`}
+                  className={`flex h-12 items-center gap-3 rounded-[10px] px-3.5 text-base font-medium ${item.active
+                    ? "bg-[#1F3D33] text-[#F8FAF9]"
+                    : "text-[#9FB0A8] hover:text-[#F8FAF9]"
+                    }`}
                 >
                   <Icon
                     strokeWidth={1.75}
-                    className={`h-4.5 w-4.5 ${
-                      item.active ? "text-[#A8E6C1]" : "text-[#7F9189]"
-                    }`}
+                    className={`h-4.5 w-4.5 ${item.active ? "text-[#A8E6C1]" : "text-[#7F9189]"
+                      }`}
                   />
                   {item.label}
                 </Link>
@@ -299,6 +335,13 @@ export function AppChrome({
           </nav>
 
           <div className="mt-6 border-t border-[#1E2B25] pt-6">
+            <div className="mb-4 flex items-center justify-between">
+              <p className="text-xs font-medium text-[#8FA199]">
+                Display currency
+              </p>
+              {renderCurrencySwitcher(true)}
+            </div>
+
             <p className="mb-3 text-xs font-medium text-[#8FA199]">Wallet</p>
 
             {!address ? (
@@ -312,7 +355,7 @@ export function AppChrome({
                   disabled={isConnecting}
                   className="inline-flex h-11 w-full items-center justify-center rounded-[10px] border border-[#2C3A34] text-sm font-medium text-[#F8FAF9]"
                 >
-                  Connect Freighter
+                  Connect Stellar Wallet
                 </button>
                 <button
                   type="button"
@@ -385,9 +428,8 @@ export function AppChrome({
           className="no-print fixed right-4 bottom-4 left-4 z-50 flex items-start gap-3 rounded-xl border border-[#E3EAE6] bg-white p-4 shadow-[0_10px_30px_rgba(11,15,13,0.10)] sm:right-6 sm:bottom-6 sm:left-auto sm:max-w-[400px]"
         >
           <span
-            className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
-              toast.type === "success" ? "bg-[#1F3D33]" : "bg-[#806172]"
-            }`}
+            className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${toast.type === "success" ? "bg-[#1F3D33]" : "bg-[#806172]"
+              }`}
           />
           <div className="min-w-0 flex-1 space-y-1">
             <p className="text-[13px] leading-[1.5] font-medium text-[#0B0F0D]">

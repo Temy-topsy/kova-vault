@@ -24,6 +24,10 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import {
+  stroopsToUsdcNumber,
+  useCurrency,
+} from "@/components/CurrencyProvider";
 import { useWallet } from "@/components/WalletProvider";
 import {
   buildPaymentUrl,
@@ -164,6 +168,7 @@ function DashboardContent() {
     refreshBalance,
     showToast,
   } = useWallet();
+  const { currency, formatEquivalent } = useCurrency();
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [title, setTitle] = useState("");
@@ -191,11 +196,15 @@ function DashboardContent() {
 
   // Open modal automatically when arriving via sidebar "Create Invoice" link (?create=1).
   useEffect(() => {
-    if (address && searchParams.get("create") === "1") {
+    if (!address || searchParams.get("create") !== "1") {
+      return;
+    }
+    const timer = window.setTimeout(() => {
       setCreatedLink(null);
       setIsModalOpen(true);
       router.replace("/dashboard", { scroll: false });
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [address, searchParams, router]);
 
   const loadInvoices = useCallback(async () => {
@@ -270,7 +279,10 @@ function DashboardContent() {
     if (!address) {
       return;
     }
-    void loadInvoices();
+    const timer = window.setTimeout(() => {
+      void loadInvoices();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [address, loadInvoices]);
 
   // Live 1-second yield ticker when any Funded or Delivered invoice is active.
@@ -352,9 +364,8 @@ function DashboardContent() {
 
       showToast({
         type: "success",
-        message: `Restored ${importedCount} invoice ${
-          importedCount === 1 ? "key" : "keys"
-        } from backup.`,
+        message: `Restored ${importedCount} invoice ${importedCount === 1 ? "key" : "keys"
+          } from backup.`,
       });
       await loadInvoices();
     } catch (error: unknown) {
@@ -419,7 +430,7 @@ function DashboardContent() {
     if (!address) {
       showToast({
         type: "error",
-        message: "Connect Freighter or create a 1-Click Local Key first.",
+        message: "Connect Stellar Wallet or create a 1-Click Local Key first.",
       });
       return;
     }
@@ -607,7 +618,7 @@ function DashboardContent() {
               disabled={isConnecting}
               className="inline-flex h-11 flex-1 items-center justify-center rounded-[10px] border border-[#DCE5DF] bg-white px-5 text-sm font-medium text-[#0B0F0D] transition-colors hover:bg-[#F1F5F3] disabled:opacity-50"
             >
-              Connect Freighter
+              Connect Stellar Wallet
             </button>
           </div>
         </div>
@@ -725,16 +736,14 @@ function DashboardContent() {
             {steps.map((step, idx) => (
               <span
                 key={step.label}
-                className={`inline-flex items-center gap-1.5 font-medium ${
-                  step.done ? "text-[#1F3D33]" : "text-[#6B7E76]"
-                }`}
+                className={`inline-flex items-center gap-1.5 font-medium ${step.done ? "text-[#1F3D33]" : "text-[#6B7E76]"
+                  }`}
               >
                 <span
-                  className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
-                    step.done
+                  className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${step.done
                       ? "bg-[#A8E6C1] text-[#0B0F0D]"
                       : "bg-[#EEF3F0] text-[#6B7E76]"
-                  }`}
+                    }`}
                 >
                   {step.done ? "✓" : idx + 1}
                 </span>
@@ -746,33 +755,55 @@ function DashboardContent() {
       )}
 
       {/* 3 Airy KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:gap-5">
-        <div className="rounded-2xl border border-[#E3EAE6] bg-white p-6">
-          <p className="text-[13px] font-medium text-[#4B5E56]">
-            Locked in escrow
-          </p>
-          <p className="font-mono-tabular mt-2.5 text-[28px] font-bold tracking-tight text-[#0B0F0D]">
-            ${formatUsdc(totalLocked)}
-          </p>
-        </div>
+      <div className="space-y-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:gap-5">
+          <div className="rounded-2xl border border-[#E3EAE6] bg-white p-6">
+            <p className="text-[13px] font-medium text-[#4B5E56]">
+              Locked in escrow
+            </p>
+            <p className="font-mono-tabular mt-2.5 text-[28px] font-bold tracking-tight text-[#0B0F0D]">
+              ${formatUsdc(totalLocked)}
+            </p>
+            {currency !== "USD" && (
+              <p className="font-mono-tabular mt-1 text-xs text-[#6B7E76]">
+                ≈ {formatEquivalent(stroopsToUsdcNumber(totalLocked))}
+              </p>
+            )}
+          </div>
 
-        <div className="rounded-2xl border border-[#E3EAE6] bg-white p-6">
-          <p className="text-[13px] font-medium text-[#4B5E56]">
-            Live yield · 4.50% APY
-          </p>
-          <p className="font-mono-tabular mt-2.5 text-[28px] font-bold tracking-tight text-[#1F3D33]">
-            +${formatUsdc(totalAccruedYield, 6)}
-          </p>
-        </div>
+          <div className="rounded-2xl border border-[#E3EAE6] bg-white p-6">
+            <p className="text-[13px] font-medium text-[#4B5E56]">
+              Live yield · 4.50% APY
+            </p>
+            <p className="font-mono-tabular mt-2.5 text-[28px] font-bold tracking-tight text-[#1F3D33]">
+              +${formatUsdc(totalAccruedYield, 6)}
+            </p>
+            {currency !== "USD" && (
+              <p className="font-mono-tabular mt-1 text-xs text-[#6B7E76]">
+                ≈ +{formatEquivalent(stroopsToUsdcNumber(totalAccruedYield))}
+              </p>
+            )}
+          </div>
 
-        <div className="rounded-2xl border border-[#E3EAE6] bg-white p-6">
-          <p className="text-[13px] font-medium text-[#4B5E56]">
-            Released payouts
-          </p>
-          <p className="font-mono-tabular mt-2.5 text-[28px] font-bold tracking-tight text-[#0B0F0D]">
-            ${formatUsdc(totalReleased)}
-          </p>
+          <div className="rounded-2xl border border-[#E3EAE6] bg-white p-6">
+            <p className="text-[13px] font-medium text-[#4B5E56]">
+              Released payouts
+            </p>
+            <p className="font-mono-tabular mt-2.5 text-[28px] font-bold tracking-tight text-[#0B0F0D]">
+              ${formatUsdc(totalReleased)}
+            </p>
+            {currency !== "USD" && (
+              <p className="font-mono-tabular mt-1 text-xs text-[#6B7E76]">
+                ≈ {formatEquivalent(stroopsToUsdcNumber(totalReleased))}
+              </p>
+            )}
+          </div>
         </div>
+        {currency !== "USD" && (
+          <p className="text-right text-[11px] text-[#6B7E76]">
+            Indicative FX reference; settles in USDC
+          </p>
+        )}
       </div>
 
       {/* Create Encrypted Invoice Action Banner (opens focused modal) */}
@@ -812,22 +843,20 @@ function DashboardContent() {
               <button
                 type="button"
                 onClick={() => setRoleTab("issued")}
-                className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
-                  roleTab === "issued"
+                className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${roleTab === "issued"
                     ? "bg-[#1F3D33] text-[#F8FAF9]"
                     : "text-[#4B5E56] hover:text-[#0B0F0D]"
-                }`}
+                  }`}
               >
                 Issued by Me ({issuedInvoices.length})
               </button>
               <button
                 type="button"
                 onClick={() => setRoleTab("paid")}
-                className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
-                  roleTab === "paid"
+                className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${roleTab === "paid"
                     ? "bg-[#1F3D33] text-[#F8FAF9]"
                     : "text-[#4B5E56] hover:text-[#0B0F0D]"
-                }`}
+                  }`}
               >
                 Paid by Me ({paidInvoices.length})
               </button>
@@ -868,11 +897,10 @@ function DashboardContent() {
                 key={filter}
                 type="button"
                 onClick={() => setActiveFilter(filter)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                  activeFilter === filter
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${activeFilter === filter
                     ? "bg-[#1F3D33] text-[#F8FAF9]"
                     : "text-[#4B5E56] hover:bg-[#EDF2EF] hover:text-[#0B0F0D]"
-                }`}
+                  }`}
               >
                 {filter}
               </button>
@@ -946,12 +974,12 @@ function DashboardContent() {
                     const counterpartyLabel =
                       roleTab === "issued"
                         ? item.decrypted?.clientLabel ??
-                          (item.onChain?.client
-                            ? truncateAddress(item.onChain.client, 5, 4)
-                            : "Private")
+                        (item.onChain?.client
+                          ? truncateAddress(item.onChain.client, 5, 4)
+                          : "Private")
                         : item.onChain
-                        ? truncateAddress(item.onChain.freelancer, 5, 4)
-                        : "Private";
+                          ? truncateAddress(item.onChain.freelancer, 5, 4)
+                          : "Private";
                     const isUnlocking = unlockingId === item.stored.invoiceId;
                     const needsKey = !item.localKey;
 
@@ -1030,6 +1058,14 @@ function DashboardContent() {
                               ? `$${formatUsdc(item.onChain.amount)}`
                               : "--"}
                           </span>
+                          {item.onChain && currency !== "USD" && (
+                            <p className="text-[11px] text-[#6B7E76]">
+                              ≈{" "}
+                              {formatEquivalent(
+                                stroopsToUsdcNumber(item.onChain.amount)
+                              )}
+                            </p>
+                          )}
                           {liveYield > BigInt(0) && (
                             <p className="text-[11px] font-medium text-[#1F3D33]">
                               +${formatUsdc(liveYield, 6)}
@@ -1090,6 +1126,15 @@ function DashboardContent() {
                           {item.onChain
                             ? `$${formatUsdc(item.onChain.amount)}`
                             : "--"}
+                          {item.onChain && currency !== "USD" && (
+                            <span className="ml-1.5 font-normal text-[#6B7E76]">
+                              (≈{" "}
+                              {formatEquivalent(
+                                stroopsToUsdcNumber(item.onChain.amount)
+                              )}
+                              )
+                            </span>
+                          )}
                           {liveYield > BigInt(0) && (
                             <span className="ml-1.5 font-medium text-[#1F3D33]">
                               (+${formatUsdc(liveYield, 6)})
@@ -1342,9 +1387,8 @@ function DashboardContent() {
                     {copied ? "Copied" : "Copy link"}
                   </button>
                   <Link
-                    href={`/pay/${createdLink.invoiceId}#key=${
-                      readLocalKeys()[createdLink.invoiceId] ?? ""
-                    }`}
+                    href={`/pay/${createdLink.invoiceId}#key=${readLocalKeys()[createdLink.invoiceId] ?? ""
+                      }`}
                     onClick={() => setIsModalOpen(false)}
                     className="inline-flex h-11 flex-1 items-center justify-center rounded-[10px] border border-[#DCE5DF] bg-white px-4 text-sm font-medium text-[#0B0F0D] hover:bg-[#F1F5F3]"
                   >

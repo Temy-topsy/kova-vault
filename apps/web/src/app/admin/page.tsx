@@ -106,7 +106,10 @@ export default function AdminArbiterPage() {
   }, []);
 
   useEffect(() => {
-    void loadQueue();
+    const timer = window.setTimeout(() => {
+      void loadQueue();
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [loadQueue]);
 
   const handleResolveDispute = async (

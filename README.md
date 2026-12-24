@@ -54,9 +54,25 @@ Network: **Test SDF Network ; September 2015** (`https://soroban-testnet.stellar
 
 ---
 
+## Quick Start
+
+Start the demo locally in a single command (installs `apps/web` dependencies automatically if needed):
+
+```bash
+npm run demo
+```
+
+Run the full verification suite (Soroban Rust tests, client-side crypto tests, and strict Next.js production build):
+
+```bash
+npm run test:all
+```
+
+---
+
 ## 30-Second Judge Testing Guide
 
-1. Open [https://kova-vault.vercel.app](https://kova-vault.vercel.app) and click **Open Dashboard**, then click **1-Click Local Key** (or **Connect Freighter** / Varial on Stellar Testnet).
+1. Open [https://kova-vault.vercel.app](https://kova-vault.vercel.app) and click **Open Dashboard**, then click **1-Click Local Key** (or **Connect Stellar Wallet** / Varial on Stellar Testnet).
 2. Click **+1,000 USDC** in the top bar to auto-activate your Testnet account, add the USDC trustline, and mint `1,000.00 Testnet USDC`.
 3. Click **Create Invoice**, enter a title, amount, scope, and choose **`2 Minutes (Testnet Demo)`** for both **Delivery Deadline** and **Review Window**, then submit.
 4. Copy the generated `/pay/[id]#key=...` link and open it in an **Incognito** window as the client. Click **1-Click Local Key** + **+1,000 USDC**, then click **Fund USDC** (gasless).

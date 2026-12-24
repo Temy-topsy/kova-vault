@@ -18,16 +18,18 @@
   * `src/app/api/sponsor/route.ts`: Gasless `FeeBumpTransaction` relayer with strict contract ID allowlist.
   * `src/app/api/faucet/route.ts`: Testnet `USDC` SAC minting endpoint.
 
-## Verification Commands
+## Quick Start & Verification Commands
 
 ```bash
-# 1. Soroban smart contract unit & integration tests
+# Start the local Next.js demo in one command (installs apps/web deps if missing)
+npm run demo
+
+# Run the full verification suite (Soroban Rust tests + crypto tests + Next.js build)
+npm run test:all
+
+# Individual verification commands:
 cd contracts && cargo test
-
-# 2. Client-side encryption & commitment hash tests
 node apps/web/src/lib/crypto.test.mjs
-
-# 3. Strict TypeScript check and Next.js production build (run in apps/web or root)
 npm --prefix apps/web run build
 ```
 
