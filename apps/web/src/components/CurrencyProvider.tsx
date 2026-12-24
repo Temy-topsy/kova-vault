@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 
@@ -46,6 +47,16 @@ interface CurrencyContextValue {
 
 const CurrencyContext = createContext<CurrencyContextValue | null>(null);
 
+const emptySubscribe = () => () => {};
+
+function useIsHydrated(): boolean {
+  return useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+}
+
 function isDisplayCurrency(value: unknown): value is DisplayCurrency {
   return (
     value === "USD" || value === "EUR" || value === "GBP" || value === "NGN"
@@ -57,6 +68,7 @@ export function stroopsToUsdcNumber(stroops: bigint): number {
 }
 
 export function CurrencyProvider({ children }: { children: ReactNode }) {
+  const isHydrated = useIsHydrated();
   const [currency, setCurrencyState] = useState<DisplayCurrency>("USD");
   const [rates, setRates] = useState<FxRates>(FALLBACK_RATES);
 
@@ -152,7 +164,7 @@ export function CurrencyProvider({ children }: { children: ReactNode }) {
   return (
     <CurrencyContext.Provider
       value={{
-        currency,
+        currency: isHydrated ? currency : "USD",
         rates,
         setCurrency,
         formatEquivalent,

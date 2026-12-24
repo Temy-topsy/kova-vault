@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
@@ -50,7 +51,18 @@ const WALLET_MODE_STORAGE_KEY = "kovavault_wallet_mode";
 
 const WalletContext = createContext<WalletContextValue | null>(null);
 
+const emptySubscribe = () => () => {};
+
+function useIsHydrated(): boolean {
+  return useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+}
+
 export function WalletProvider({ children }: { children: ReactNode }) {
+  const isHydrated = useIsHydrated();
   const [address, setAddress] = useState<string | null>(null);
   const [walletType, setWalletType] = useState<WalletType>(null);
   const [localSecret, setLocalSecret] = useState<string | null>(null);
@@ -308,9 +320,9 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   return (
     <WalletContext.Provider
       value={{
-        address,
-        walletType,
-        usdcBalance,
+        address: isHydrated ? address : null,
+        walletType: isHydrated ? walletType : null,
+        usdcBalance: isHydrated ? usdcBalance : null,
         isConnecting,
         isMintingFaucet,
         toast,
